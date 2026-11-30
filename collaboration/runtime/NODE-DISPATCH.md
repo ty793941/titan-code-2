@@ -1,0 +1,26 @@
+# 节点任务派发
+
+中心使用 PostgreSQL。迁移顺序为 `schema.sql`、`runtime-node.sql`、`runtime-dispatch.sql` 和 `init-data.sql`，Compose 按此顺序执行。
+
+1. 被分派的成员先接收任务，按既有会话接口创建执行尝试。实施或修复任务开始前须登记当前批准的规范修订。
+2. Feature 负责人以成员凭证调用 `POST /api/tasks/{taskId}/node-dispatches`，请求包含 `Idempotency-Key`。请求体传入 `execution_id`、`task_version` 和 `base_commit`。中心在仓库镜像中核验提交，并把派发固定到该执行所绑定的节点。
+3. 节点使用设备凭证轮询 `GET /api/nodes/{nodeId}/dispatches`。本地审批、Worktree 和模型校验通过后，节点调用 `POST /api/nodes/{nodeId}/dispatches/{dispatchId}/acknowledge`，携带派发 `version` 和幂等键，再从现有租约接口领取执行。
+4. 中心执行时间线保留派发、设备确认、租约和执行结束事件。派发版本失效后，负责人检查任务状态并为更新后的任务登记执行尝试。
+
+## 节点配置
+
+以 `GOVERNANCE_NODE_ENABLED=true` 和 `--spring.main.web-application-type=none` 启动 Spring Boot 包。注册及认证继续使用 `NODE_CENTER_URL`、`NODE_ID`、`NODE_DEVICE_TOKEN` 和既有注册配置。启用轮询需要以下配置。
+
+| 配置 | 用途 |
+| --- | --- |
+| `NODE_OPENCODE_URL` | 节点 OpenCode 环回地址 |
+| `NODE_SPOOL_FILE` | 设备专用的持久事件队列，节点重启时继续使用同一文件 |
+| `NODE_DISPATCH_APPROVALS_DIR` | 节点成员维护的本地授权文件目录 |
+| `NODE_REPOSITORY_ID` | 节点授权的中心仓库 ID |
+| `NODE_REPOSITORY` | 对应的本地 Git 仓库绝对路径 |
+| `NODE_WORKTREE_ROOT` | 已授权 Worktree 的父目录 |
+| `NODE_MODEL_PROVIDER`、`NODE_MODEL_ID` | 节点授权的模型服务和型号 |
+
+授权目录包含 `<task_id>.json` 和 `<task_id>.txt`。在 JSON 中登记 `base_commit`、`worktree_path`、`branch_name` 和派发指定的 `spec_revision_id`。TXT 保存成员审阅的普通开发或验证任务说明。执行使用已存在的独立 Git Worktree。绑定固定提交的只读验证工作区在 `branch_name` 中填写 `HEAD`。
+
+轮询只处理实施、普通 Bug 修复和验证任务。派发仅传业务标识、版本和 Git 基准，工作区路径、内容和模型由节点配置提供。派发会话使用 OpenCode 的工具权限，仅启用工作区内的文件读取、查询与编辑，Shell、外部目录及其他工具默认禁用。单节点串行领取，与手工 `NODE_TASK_FILE` 模式互斥。

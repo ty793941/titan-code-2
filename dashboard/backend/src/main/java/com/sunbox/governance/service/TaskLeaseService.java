@@ -22,11 +22,14 @@ public class TaskLeaseService {
     private final Store store;
     private final Writes writes;
     private final CollaborationService collaboration;
+    private final NodeDispatchService dispatches;
 
-    public TaskLeaseService(Store store, Writes writes, CollaborationService collaboration) {
+    public TaskLeaseService(Store store, Writes writes, CollaborationService collaboration,
+            NodeDispatchService dispatches) {
         this.store = store;
         this.writes = writes;
         this.collaboration = collaboration;
+        this.dispatches = dispatches;
     }
 
     @Transactional
@@ -60,6 +63,7 @@ public class TaskLeaseService {
                     || !Objects.equals(task.get("assigned_agent_id"), execution.get("agent_id"))) {
                 throw conflict("execution_not_available", "执行尝试未分派给当前任务和节点");
             }
+            dispatches.requireAcknowledged(nodeId, taskId, body);
             if (store.one("""
                     SELECT 1 FROM retry_job WHERE execution_id = ? AND status = 'scheduled' AND next_run_at > now()
                     """, body.executionId()) != null) {

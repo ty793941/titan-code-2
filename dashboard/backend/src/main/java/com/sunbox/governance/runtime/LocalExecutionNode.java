@@ -43,9 +43,11 @@ public class LocalExecutionNode implements ApplicationRunner {
     public void run(ApplicationArguments args) throws Exception {
         var center = new NodeCenterClient(URI.create(required("CENTER_URL")), required("ID"),
                 required("DEVICE_TOKEN"), json);
+        String approvalDir = env.getProperty("NODE_DISPATCH_APPROVALS_DIR");
+        boolean pollingEnabled = approvalDir != null && !approvalDir.isBlank();
         var runtime = new OpenCodeAdapter(URI.create(required("OPENCODE_URL")),
                 env.getProperty("NODE_OPENCODE_USERNAME", "opencode"),
-                env.getProperty("NODE_OPENCODE_PASSWORD"), json);
+                env.getProperty("NODE_OPENCODE_PASSWORD"), json, pollingEnabled);
         var spool = new EventSpool(Path.of(required("SPOOL_FILE")), 1_000, json);
         String memberToken = env.getProperty("NODE_MEMBER_TOKEN");
         if (memberToken != null && !memberToken.isBlank()) {
@@ -55,7 +57,15 @@ public class LocalExecutionNode implements ApplicationRunner {
         center.heartbeat(capabilities(runtime));
         workers.scheduleWithFixedDelay(() -> synchronize(center, runtime, spool), 0, 10, TimeUnit.SECONDS);
         String taskFile = env.getProperty("NODE_TASK_FILE");
-        if (taskFile != null && !taskFile.isBlank()) {
+        if (pollingEnabled) {
+            if (taskFile != null && !taskFile.isBlank()) {
+                throw new IllegalArgumentException("节点只能选择一种任务来源");
+            }
+            var approvals = new NodeDispatchApprovals(Path.of(approvalDir), required("REPOSITORY_ID"),
+                    required("MODEL_PROVIDER"), required("MODEL_ID"), json);
+            workers.scheduleWithFixedDelay(() -> receiveDispatch(center, runtime, spool, approvals),
+                    0, 5, TimeUnit.SECONDS);
+        } else if (taskFile != null && !taskFile.isBlank()) {
             var task = json.readTree(Path.of(taskFile).toFile());
             workers.execute(() -> executeTask(center, runtime, spool, task));
         }
@@ -89,20 +99,60 @@ public class LocalExecutionNode implements ApplicationRunner {
         }
     }
 
+    private void receiveDispatch(NodeCenterClient center, AgentRuntime runtime, EventSpool spool,
+            NodeDispatchApprovals approvals) {
+        try {
+            var health = runtime.health();
+            if (!health.healthy()) {
+                return;
+            }
+            for (var dispatch : center.dispatches()) {
+                String dispatchId = field(dispatch, "dispatch_id");
+                try {
+                    var task = approvals.resolve(dispatch);
+                    if (task.isEmpty()) {
+                        continue;
+                    }
+                    validateWorktree(binding(task.get()));
+                    if (dispatch.path("acknowledged_at").isNull()) {
+                        center.acknowledgeDispatch(dispatchId, dispatch.path("version").asInt());
+                    }
+                    executeTask(center, runtime, spool, task.get());
+                    return;
+                } catch (IOException | IllegalArgumentException error) {
+                    LOGGER.warn("node_dispatch_pending dispatch_id={} error_type={}",
+                            dispatchId, error.getClass().getSimpleName());
+                }
+            }
+        } catch (IOException | IllegalArgumentException error) {
+            LOGGER.warn("node_dispatch_poll_failed error_type={}", error.getClass().getSimpleName());
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private WorktreeValidator.Binding binding(JsonNode task) {
+        return new WorktreeValidator.Binding(Path.of(required("REPOSITORY")),
+                Path.of(field(task, "worktree_path")), field(task, "branch_name"), field(task, "base_commit"));
+    }
+
+    private Path validateWorktree(WorktreeValidator.Binding binding) throws IOException, InterruptedException {
+        Path root = Path.of(required("WORKTREE_ROOT")).toRealPath();
+        Path worktree = worktrees.validate(binding);
+        if (!worktree.startsWith(root) || worktree.equals(root)) {
+            throw new IllegalArgumentException("任务工作区位于节点授权目录之外");
+        }
+        return worktree;
+    }
+
     private void executeTask(NodeCenterClient center, AgentRuntime runtime, EventSpool spool, JsonNode task) {
         String taskId = field(task, "task_id");
         String executionId = field(task, "execution_id");
         int version = task.path("task_version").asInt();
         String revision = task.path("spec_revision_id").asText(null);
         try {
-            Path repository = Path.of(required("REPOSITORY"));
-            Path root = Path.of(required("WORKTREE_ROOT")).toRealPath();
-            var binding = new WorktreeValidator.Binding(repository, Path.of(field(task, "worktree_path")),
-                    field(task, "branch_name"), field(task, "base_commit"));
-            Path worktree = worktrees.validate(binding);
-            if (!worktree.startsWith(root) || worktree.equals(root)) {
-                throw new IllegalArgumentException("任务工作区位于节点授权目录之外");
-            }
+            var binding = binding(task);
+            Path worktree = validateWorktree(binding);
             String prompt = Files.readString(Path.of(field(task, "prompt_file")));
             while (!Thread.currentThread().isInterrupted()) {
                 worktrees.validate(binding);
@@ -123,7 +173,7 @@ public class LocalExecutionNode implements ApplicationRunner {
                     return;
                 }
                 JsonNode retry = waitForRetry(center, taskId, executionId);
-                if (!"scheduled".equals(retry.path("status").asText())) {
+                if (!java.util.Set.of("scheduled", "running").contains(retry.path("status").asText())) {
                     return;
                 }
                 executionId = field(retry, "execution_id");

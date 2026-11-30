@@ -32,7 +32,7 @@ services:
       PGCLIENTENCODING: UTF8
     volumes:
       - ../../database:/database:ro
-    entrypoint: ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-f", "/database/schema.sql", "-f", "/database/init-data.sql"]
+    entrypoint: ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-f", "/database/schema.sql", "-f", "/database/runtime-node.sql", "-f", "/database/runtime-dispatch.sql", "-f", "/database/init-data.sql"]
     depends_on:
       db:
         condition: service_healthy

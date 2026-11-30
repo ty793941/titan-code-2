@@ -20,12 +20,25 @@ import java.util.Map;
 import java.util.Set;
 
 public final class OpenCodeAdapter implements AgentRuntime {
+    private static final List<Map<String, String>> DISPATCH_PERMISSIONS = List.of(
+            Map.of("permission", "*", "pattern", "*", "action", "deny"),
+            Map.of("permission", "read", "pattern", "*", "action", "allow"),
+            Map.of("permission", "glob", "pattern", "*", "action", "allow"),
+            Map.of("permission", "grep", "pattern", "*", "action", "allow"),
+            Map.of("permission", "list", "pattern", "*", "action", "allow"),
+            Map.of("permission", "edit", "pattern", "*", "action", "allow"),
+            Map.of("permission", "external_directory", "pattern", "*", "action", "deny"));
     private final URI base;
     private final String authorization;
     private final ObjectMapper json;
+    private final boolean dispatchRestricted;
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
 
     public OpenCodeAdapter(URI base, String username, String password, ObjectMapper json) {
+        this(base, username, password, json, false);
+    }
+
+    OpenCodeAdapter(URI base, String username, String password, ObjectMapper json, boolean dispatchRestricted) {
         if (!Set.of("http", "https").contains(base.getScheme())
                 || !Set.of("localhost", "127.0.0.1", "[::1]").contains(base.getHost())
                 || base.getUserInfo() != null || base.getQuery() != null || base.getFragment() != null) {
@@ -33,6 +46,7 @@ public final class OpenCodeAdapter implements AgentRuntime {
         }
         this.base = base;
         this.json = json;
+        this.dispatchRestricted = dispatchRestricted;
         this.authorization = password == null || password.isEmpty() ? null : "Basic "
                 + Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
     }
@@ -45,7 +59,9 @@ public final class OpenCodeAdapter implements AgentRuntime {
 
     @Override
     public Session createSession(Path worktree, String title) throws IOException, InterruptedException {
-        return verify(worktree, call("/session", worktree, Map.of("title", title)));
+        var body = dispatchRestricted ? Map.of("title", title, "permission", DISPATCH_PERMISSIONS)
+                : Map.of("title", title);
+        return verify(worktree, call("/session", worktree, body));
     }
 
     @Override
@@ -107,6 +123,9 @@ public final class OpenCodeAdapter implements AgentRuntime {
         var directory = metadata.path("directory").asText();
         if (id.isBlank() || directory.isBlank() || !Path.of(directory).toRealPath().equals(worktree.toRealPath())) {
             throw new IOException("OpenCode 会话不属于当前任务工作区");
+        }
+        if (dispatchRestricted && !metadata.path("permission").equals(json.valueToTree(DISPATCH_PERMISSIONS))) {
+            throw new IOException("OpenCode 会话缺少派发所需的工具权限限制");
         }
         return new Session(id, worktree.toRealPath());
     }

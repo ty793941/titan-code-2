@@ -79,6 +79,14 @@ final class NodeCenterClient {
         return get(prefix() + task(taskId) + "/retries/" + id(executionId));
     }
 
+    JsonNode dispatches() throws IOException, InterruptedException {
+        return get(prefix() + "/dispatches");
+    }
+
+    void acknowledgeDispatch(String dispatchId, int version) throws IOException, InterruptedException {
+        send("/dispatches/" + id(dispatchId) + "/acknowledge", "ack-" + version, Map.of("version", version));
+    }
+
     private String task(String taskId) {
         return "/tasks/" + id(taskId);
     }
