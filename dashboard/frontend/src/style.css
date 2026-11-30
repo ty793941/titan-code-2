@@ -44,3 +44,14 @@ small { color: #a8bacd; }
   .scope, .panel { padding: 16px; }
   .scope label { width: 100%; }
 }
+.workbench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 20px; }
+.workbench-card { display: grid; gap: 8px; padding: 16px; text-align: left; border: 1px solid #516679; border-radius: 5px; }
+.workbench-card strong { color: #9ae5cf; font-size: 1.8rem; }
+.record-id { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+.stage-actions { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+.action-form { display: grid; gap: 12px; max-width: 560px; margin: 20px 0; padding: 16px; border: 1px solid #516679; border-radius: 6px; }
+select, textarea { border: 1px solid #516679; border-radius: 5px; background: #111822; padding: 8px 10px; color: inherit; font: inherit; }
+select { min-height: 40px; }
+textarea { resize: vertical; }
+select:focus-visible, textarea:focus-visible { outline: 2px solid #8ed9c3; outline-offset: 2px; }
+.pager { justify-content: flex-end; align-items: center; margin-top: 12px; }

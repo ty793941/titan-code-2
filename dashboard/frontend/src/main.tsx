@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api } from './api'
-import type { Feed, Report, Row } from './api'
+import type { Feed, Report, Row, Scope } from './api'
+import { StageOne } from './StageOne'
+import type { StageOneView } from './StageOne'
 import './style.css'
 
 const views = {
@@ -14,7 +16,6 @@ const views = {
   retries: { label: '调度与重试', id: 'retry_id', fields: ['task_id', 'status', 'next_run_at'], timeline: false },
 } as const
 type View = keyof typeof views
-type Scope = { project: string; feature: string; token: string }
 type Detail = { record: Row; timeline?: Feed }
 
 const labels: Record<string, string> = {
@@ -151,8 +152,8 @@ function Records({ view, scope }: { view: View; scope: Scope }) {
   </section>
 }
 
-function SpecAnalysis({ scope }: { scope: Scope }) {
-  const [revision, setRevision] = useState('')
+function SpecAnalysis({ scope, initialRevision = '' }: { scope: Scope; initialRevision?: string }) {
+  const [revision, setRevision] = useState(initialRevision)
   const [report, setReport] = useState<Report>()
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -213,7 +214,14 @@ function SpecAnalysis({ scope }: { scope: Scope }) {
 function App() {
   const [scope, setScope] = useState<Scope>()
   const [scopeVersion, setScopeVersion] = useState(0)
-  const [active, setActive] = useState<View | 'spec'>('issues')
+  const [active, setActive] = useState<View | 'spec' | StageOneView>('dashboard')
+  const [stageOne, setStageOne] = useState<{ view: StageOneView; filter?: string; id?: string; feature?: string }>({ view: 'dashboard' })
+  const [specSelection, setSpecSelection] = useState<{ feature: string; revision: string }>()
+
+  function openStageOne(destination: typeof stageOne) {
+    setStageOne(destination)
+    setActive(destination.view)
+  }
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -224,6 +232,8 @@ function App() {
       token: String(fields.get('token')).trim(),
     })
     setScopeVersion(version => version + 1)
+    openStageOne({ view: 'dashboard' })
+    setSpecSelection(undefined)
   }
 
   return <main>
@@ -235,13 +245,20 @@ function App() {
       <button type="submit">应用范围</button>
     </form>
     <nav aria-label="协作数据">
+      {([['dashboard', '工作台'], ['features', 'Feature'], ['tasks', '任务']] as const).map(([view, label]) =>
+        <button key={view} aria-current={active === view} onClick={() => openStageOne({ view })}>{label}</button>)}
       {Object.entries(views).map(([view, { label }]) => <button key={view} aria-current={active === view}
         onClick={() => setActive(view as View)}>{label}</button>)}
-      <button aria-current={active === 'spec'} onClick={() => setActive('spec')}>规范一致性</button>
+      <button aria-current={active === 'spec'} onClick={() => { setSpecSelection(undefined); setActive('spec') }}>规范一致性</button>
     </nav>
     {!scope?.project || !scope.token ? <p className="muted">输入项目 ID 和成员令牌以读取授权记录。</p> :
-      active === 'spec' ? <SpecAnalysis key={scopeVersion} scope={scope} /> :
-        <Records key={`${scopeVersion}-${active}`} view={active} scope={scope} />}
+      active === 'spec' ? <SpecAnalysis key={`${scopeVersion}-${specSelection?.revision ?? ''}`}
+        scope={specSelection ? { ...scope, feature: specSelection.feature } : scope}
+        initialRevision={specSelection?.revision} /> :
+        active === 'dashboard' || active === 'features' || active === 'tasks'
+          ? <StageOne key={scopeVersion} scope={scope} destination={stageOne} open={openStageOne}
+              openSpec={(feature, revision) => { setSpecSelection({ feature, revision }); setActive('spec') }} />
+          : <Records key={`${scopeVersion}-${active}`} view={active} scope={scope} />}
   </main>
 }
 

@@ -32,3 +32,11 @@ export async function api<T>(path: string, token: string, init: RequestInit = {}
   }
   return response.json() as Promise<T>
 }
+
+export type Scope = { project: string; feature: string; token: string }
+
+export async function post<T>(path: string, token: string, key: string, body: Row, signal?: AbortSignal): Promise<T> {
+  return api<T>(path, token, { method: 'POST', headers: {
+    'Content-Type': 'application/json', 'Idempotency-Key': key,
+  }, body: JSON.stringify(body), signal })
+}
