@@ -1,0 +1,55 @@
+services:
+  api:
+    build:
+      context: ../backend
+      dockerfile: ../deployment/Dockerfile.backend
+    environment:
+      DB_HOST: db
+      POSTGRES_DB: ${POSTGRES_DB:-agent_governance}
+      POSTGRES_USER: ${POSTGRES_USER:-governance}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置数据库密码}
+    volumes:
+      - ./repository-mirrors:/repositories:ro
+    ports:
+      - "127.0.0.1:${API_PORT:-18080}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--max-time", "4", "http://127.0.0.1:8000/health/ready"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  migrate:
+    image: postgres:17-alpine
+    environment:
+      PGHOST: db
+      PGDATABASE: ${POSTGRES_DB:-agent_governance}
+      PGUSER: ${POSTGRES_USER:-governance}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?请设置数据库密码}
+      PGCLIENTENCODING: UTF8
+    volumes:
+      - ../../database:/database:ro
+    entrypoint: ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-f", "/database/schema.sql", "-f", "/database/init-data.sql"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agent_governance}
+      POSTGRES_USER: ${POSTGRES_USER:-governance}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置数据库密码}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 4s
+      retries: 8
+
+volumes:
+  postgres-data:

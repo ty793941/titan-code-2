@@ -1,0 +1,21 @@
+server:
+  port: 8000
+spring:
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${POSTGRES_DB:agent_governance}?connectTimeout=3
+    username: ${POSTGRES_USER:governance}
+    password: ${POSTGRES_PASSWORD:}
+    hikari:
+      connection-timeout: 3000
+      initialization-fail-timeout: -1
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    deserialization:
+      fail-on-unknown-properties: true
+springdoc:
+  api-docs:
+    path: /openapi.json
+  swagger-ui:
+    path: /docs
+governance:
+  mirror-root: ${REPOSITORY_MIRROR_ROOT:/repositories}
