@@ -1,17 +1,22 @@
 package com.sunbox.governance.service;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Service
 public class Mirror {
+    private static final int MAX_SPEC_BYTES = 256 * 1024;
     private final Path root;
 
     public Mirror(@Value("${governance.mirror-root}") Path root) {
@@ -38,7 +43,28 @@ public class Mirror {
         }
     }
 
+    public String readFile(Path mirror, String sha, String relativePath, String field) {
+        requireFile(mirror, sha, relativePath, field);
+        byte[] bytes = gitBytes(mirror, MAX_SPEC_BYTES + 1, "cat-file", "blob", sha + ":" + relativePath);
+        if (bytes == null) {
+            throw new RuleViolation(503, "git_unavailable", "暂时无法读取规范文件", field);
+        }
+        if (bytes.length > MAX_SPEC_BYTES) {
+            throw new RuleViolation(422, "spec_file_too_large", "单份规范文件不能超过 256 KiB", field);
+        }
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException error) {
+            throw new RuleViolation(422, "invalid_spec_encoding", "规范文件必须使用 UTF-8 编码", field);
+        }
+    }
+
     private String git(Path mirror, String... args) {
+        byte[] bytes = gitBytes(mirror, 8192, args);
+        return bytes == null ? "" : new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private byte[] gitBytes(Path mirror, int limit, String... args) {
         var command = new ArrayList<>(List.of("git", "-c", "safe.directory=" + mirror,
                 "--git-dir", mirror.toString()));
         command.addAll(List.of(args));
@@ -50,20 +76,33 @@ public class Mirror {
         environment.put("GIT_LITERAL_PATHSPECS", "1");
         environment.put("GIT_NO_REPLACE_OBJECTS", "1");
         environment.put("GIT_NO_LAZY_FETCH", "1");
+        Process process = null;
         try {
-            Process process = builder.start();
-            if (!process.waitFor(4, TimeUnit.SECONDS)) {
-                process.destroyForcibly();
+            process = builder.start();
+            var running = process;
+            var read = new FutureTask<>(() -> {
+                try (var output = running.getInputStream()) {
+                    return output.readNBytes(limit);
+                }
+            });
+            Thread.startVirtualThread(read);
+            byte[] bytes = read.get(4, TimeUnit.SECONDS);
+            if (bytes.length == limit) {
+                return bytes;
+            }
+            if (!running.waitFor(1, TimeUnit.SECONDS)) {
                 throw new RuleViolation(503, "git_unavailable", "暂时无法核对 Git 证据");
             }
-            try (var output = process.getInputStream()) {
-                return process.exitValue() == 0 ? new String(output.readAllBytes(), StandardCharsets.UTF_8) : "";
-            }
+            return running.exitValue() == 0 ? bytes : null;
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw new RuleViolation(503, "git_unavailable", "暂时无法核对 Git 证据");
-        } catch (IOException error) {
+        } catch (IOException | ExecutionException | java.util.concurrent.TimeoutException error) {
             throw new RuleViolation(503, "git_unavailable", "暂时无法核对 Git 证据");
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
         }
     }
 }

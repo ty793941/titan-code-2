@@ -1,0 +1,9 @@
+services:
+  frontend:
+    build:
+      context: ../frontend
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-18081}:8080"
+    depends_on:
+      api:
+        condition: service_healthy

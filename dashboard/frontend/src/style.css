@@ -1,0 +1,46 @@
+:root {
+  font-family: "DM Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: #10151d;
+  color: #e7edf7;
+  color-scheme: dark;
+  font-synthesis: none;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 1216px; margin: auto; padding: 44px 32px; }
+header { border-left: 4px solid #8ed9c3; padding-left: 18px; margin-bottom: 28px; }
+h1 { margin: 0; font-size: clamp(1.9rem, 4vw, 2.8rem); letter-spacing: -.04em; }
+h2, h3 { margin: 0 0 8px; }
+.scope, .analysis-form, .section-heading { display: flex; flex-wrap: wrap; align-items: end; gap: 16px; }
+.scope, .panel { padding: 22px; background: #171e29; border: 1px solid #334053; border-radius: 10px; }
+label { display: grid; gap: 7px; font-size: .85rem; color: #bcc8d9; }
+input, button { min-height: 40px; border: 1px solid #516679; border-radius: 5px; font: inherit; }
+input { min-width: 0; background: #111822; padding: 8px 10px; color: inherit; }
+button { padding: 7px 14px; background: #223143; color: #e7edf7; cursor: pointer; }
+button:hover:not(:disabled) { background: #31475b; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 2px solid #8ed9c3; outline-offset: 2px; }
+nav { display: flex; overflow: auto; gap: 5px; margin: 25px 0 18px; }
+nav button { white-space: nowrap; background: transparent; border-color: transparent; }
+button[aria-current="true"] { color: #9ae5cf; border-color: #70a697; background: #1b3134; }
+.section-heading { justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.muted { color: #a4b4c9; font-size: .9rem; }
+.error { background: #432632; color: #ffc6cf; padding: 12px; border-radius: 6px; }
+.table-wrap { overflow: auto; }
+table { border-collapse: collapse; width: 100%; text-align: left; }
+td, th { padding: 11px 12px; border-bottom: 1px solid #334053; }
+th, dt { color: #a8bacd; font-size: .85rem; }
+.text-button, .code, time { font-family: ui-monospace, monospace; }
+.detail { border-top: 1px solid #334053; margin-top: 24px; padding-top: 20px; }
+.detail h3 { margin-top: 14px; }
+dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; }
+dd { margin: 5px 0 0; overflow-wrap: anywhere; }
+li { margin-bottom: 12px; }
+small { color: #a8bacd; }
+.analysis-form { margin-top: 18px; }
+.analysis-form input { width: min(260px, 100%); }
+@media (max-width: 600px) {
+  main { padding: 24px 14px; }
+  .scope, .panel { padding: 16px; }
+  .scope label { width: 100%; }
+}

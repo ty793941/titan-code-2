@@ -174,6 +174,9 @@ public class FeatureService {
         if (!approve && (body.reason() == null || body.reason().isBlank())) {
             throw new RuleViolation(422, "reason_required", "退回须填写原因", "reason");
         }
+        if (approve) {
+            requireConsistency(featureId, revisionId, text(feature, "project_id"));
+        }
         store.execute("""
                 INSERT INTO approval (revision_id, approver_member_id, decision, reason) VALUES (?, ?, ?, ?)
                 """, revisionId, actor, body.decision(), body.reason());
@@ -183,6 +186,26 @@ public class FeatureService {
         audit(updated, actor, "spec_revision.decided", Map.of("revision_id", revisionId,
                 "commit_sha", revision.get("commit_sha"), "decision", body.decision()));
         return revisionView(decided, updated);
+    }
+
+    private void requireConsistency(String featureId, String revisionId, String projectId) {
+        if (store.one("""
+                SELECT 1 FROM project_spec_analysis_policy WHERE project_id = ? AND block_approval
+                FOR SHARE
+                """, projectId) == null) {
+            return;
+        }
+        var report = store.one("""
+                SELECT status FROM spec_consistency_report
+                WHERE feature_id = ? AND revision_id = ?
+                ORDER BY analyzed_at DESC, report_id DESC LIMIT 1
+                """, featureId, revisionId);
+        if (report == null) {
+            throw new RuleViolation(409, "spec_analysis_required", "请先分析当前待审批修订");
+        }
+        if (!"passed".equals(report.get("status"))) {
+            throw new RuleViolation(409, "spec_analysis_blocked", "当前修订存在阻断项");
+        }
     }
 
     public String requireRepository(Map<String, Object> feature) {

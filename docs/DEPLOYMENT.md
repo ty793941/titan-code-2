@@ -1,0 +1,29 @@
+# 阶段 2 部署说明
+
+从仓库根目录运行以下命令。数据库密码由运行环境注入。默认 API 和管理台分别绑定宿主机回环地址的 `18080`、`18081`，数据库供 Compose 内部网络访问。
+
+```sh
+docker compose -p agent-governance \
+  -f dashboard/deployment/docker-compose.yml \
+  -f dashboard/deployment/docker-compose.frontend.yml up --build -d
+```
+
+| 配置 | 默认值 | 用途 |
+| --- | --- | --- |
+| `POSTGRES_PASSWORD` | 必填 | 数据库密码 |
+| `POSTGRES_DB` | `agent_governance` | 应用数据库名称 |
+| `POSTGRES_USER` | `governance` | 应用数据库用户 |
+| `API_PORT` | `18080` | 中心 API 宿主机端口 |
+| `FRONTEND_PORT` | `18081` | 管理台宿主机端口 |
+
+迁移容器顺序执行 `database/schema.sql` 和 `database/init-data.sql`，成功后启动中心 API。API 就绪后，前端容器在同源下将 `/api/` 转发到 `api:8000`。用 `GET /health/live` 检查中心进程，用 `GET /health/ready` 检查数据库连接。初始化脚本仅创建基础结构。项目、成员、角色和令牌由受权环境配置。
+
+中心服务将 `dashboard/deployment/repository-mirrors` 以只读方式挂载为 `/repositories`。每个裸镜像命名为仓库 ID 的 SHA-256 小写十六进制值加 `.git`。规范分析使用修订登记的 Git 提交，各 Markdown 文件上限为 256 KiB。
+
+## 本地前端开发
+
+使用 Node.js 24，在 `dashboard/frontend` 执行 `npm ci`、`npm run dev`。开发代理默认指向 `http://127.0.0.1:18080`。更换后端地址时设置 `GOVERNANCE_API_URL`。生产构建执行 `npm run build`。
+
+## 一致性回归
+
+使用默认隔离测试部署及 `dashboard/deployment/.env.local` 时，在仓库根目录执行 `python3 tests/spec_consistency_integration.py`。使用其他临时环境时可设置 `STAGE2_TEST_DB_CONTAINER`、`STAGE2_TEST_API_URL`、`STAGE2_TEST_MIRRORS`。后者必须指向测试中心服务实际读取的仓库镜像目录。

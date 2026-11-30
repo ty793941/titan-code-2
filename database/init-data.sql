@@ -4,3 +4,5 @@ SET client_encoding TO 'UTF8';
 INSERT INTO runtime_provider (provider_id, name, version)
 VALUES ('opencode', 'OpenCode', '1.19.6')
 ON CONFLICT (provider_id) DO NOTHING;
+
+-- 规范分析审批策略按项目配置。未配置的项目可以查询报告，审批使用既有流程。
