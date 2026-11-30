@@ -63,6 +63,16 @@ public class TaskController {
                 actor -> tasks.respond(actor, handoffId, body), actor -> tasks.authorizeHandoff(actor, handoffId));
     }
 
+    @PostMapping("/handoffs/{handoffId}/{action:timeout|takeover|unblock}")
+    Map<String, Object> manageHandoff(@PathVariable String handoffId, @PathVariable String action,
+            @Valid @RequestBody Requests.HandoffAction body,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key) {
+        return writes.apply(auth, key, "handoff." + action + ":" + handoffId, body,
+                actor -> tasks.manageHandoff(actor, handoffId, action, body),
+                actor -> tasks.authorizeHandoffManagement(actor, handoffId));
+    }
+
     @PostMapping("/tasks/{taskId}/start")
     Map<String, Object> start(@PathVariable String taskId, @Valid @RequestBody Requests.Version body,
             @RequestHeader(value = "Authorization", required = false) String auth,

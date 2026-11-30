@@ -208,4 +208,245 @@ CREATE TABLE IF NOT EXISTS task_audit_event (
     UNIQUE (task_id, task_version)
 );
 
+
+CREATE TABLE IF NOT EXISTS runtime_provider (
+    provider_id varchar(64) PRIMARY KEY,
+    name varchar(120) NOT NULL,
+    version varchar(64),
+    capabilities jsonb NOT NULL DEFAULT '{}'::jsonb,
+    active boolean NOT NULL DEFAULT true,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS execution_node (
+    node_id varchar(64) PRIMARY KEY,
+    project_id varchar(64) NOT NULL REFERENCES project(project_id),
+    member_id varchar(64) NOT NULL REFERENCES member(member_id),
+    name varchar(200) NOT NULL,
+    device_key_digest char(64) UNIQUE CHECK (device_key_digest ~ '^[0-9a-f]{64}$'),
+    status varchar(24) NOT NULL DEFAULT 'offline' CHECK (status IN ('online','offline','draining','disabled')),
+    capabilities jsonb NOT NULL DEFAULT '{}'::jsonb,
+    last_heartbeat_at timestamptz,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS execution_node_project_status ON execution_node(project_id, status);
+
+CREATE TABLE IF NOT EXISTS agent (
+    agent_id varchar(64) PRIMARY KEY,
+    project_id varchar(64) NOT NULL REFERENCES project(project_id),
+    member_id varchar(64) NOT NULL REFERENCES member(member_id),
+    node_id varchar(64) REFERENCES execution_node(node_id),
+    role varchar(40) NOT NULL CHECK (role IN ('requirement-analyst','architect','developer','tester','reviewer','delivery-manager','collaboration-coordinator')),
+    permissions jsonb NOT NULL DEFAULT '[]'::jsonb,
+    status varchar(24) NOT NULL DEFAULT 'available' CHECK (status IN ('available','busy','paused','disabled')),
+    current_task_id varchar(64) REFERENCES task(task_id),
+    recovery_summary text,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_project_role ON agent(project_id, role, status);
+
+CREATE TABLE IF NOT EXISTS agent_node_authorization (
+    agent_id varchar(64) NOT NULL REFERENCES agent(agent_id),
+    node_id varchar(64) NOT NULL REFERENCES execution_node(node_id),
+    permissions jsonb NOT NULL DEFAULT '[]'::jsonb,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY(agent_id, node_id)
+);
+CREATE TABLE IF NOT EXISTS agent_project_permission (
+    agent_id varchar(64) NOT NULL REFERENCES agent(agent_id),
+    project_id varchar(64) NOT NULL REFERENCES project(project_id),
+    permissions jsonb NOT NULL DEFAULT '[]'::jsonb,
+    PRIMARY KEY(agent_id, project_id)
+);
+
+ALTER TABLE task ADD COLUMN IF NOT EXISTS assigned_agent_id varchar(64) REFERENCES agent(agent_id);
+ALTER TABLE handoff ADD COLUMN IF NOT EXISTS recipient_agent_id varchar(64) REFERENCES agent(agent_id);
+ALTER TABLE handoff ADD COLUMN IF NOT EXISTS due_at timestamptz;
+ALTER TABLE handoff ADD COLUMN IF NOT EXISTS blocked_from varchar(20);
+CREATE UNIQUE INDEX IF NOT EXISTS handoff_phase2_current ON handoff (task_id)
+    WHERE status IN ('pending', 'accepted', 'in_progress', 'blocked');
+
+DO $migration$
+BEGIN
+    ALTER TABLE handoff DROP CONSTRAINT IF EXISTS handoff_status_check;
+    ALTER TABLE handoff ADD CONSTRAINT handoff_status_check CHECK (status IN
+        ('pending','accepted','rejected','superseded','in_progress','completed','timed_out','blocked','taken_over'));
+END;
+$migration$;
+DO $migration$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'task_status_check' AND conrelid = 'task'::regclass) THEN
+        ALTER TABLE task DROP CONSTRAINT task_status_check;
+    END IF;
+    ALTER TABLE task ADD CONSTRAINT task_status_check CHECK (status IN ('pending', 'assigned', 'accepted', 'in_progress', 'blocked', 'submitted', 'in_review', 'completed', 'rework', 'cancelled'));
+EXCEPTION WHEN duplicate_object THEN NULL;
+END;
+$migration$;
+
+CREATE TABLE IF NOT EXISTS agent_session (
+    session_id varchar(64) PRIMARY KEY,
+    agent_id varchar(64) NOT NULL REFERENCES agent(agent_id),
+    task_id varchar(64) REFERENCES task(task_id),
+    node_id varchar(64) REFERENCES execution_node(node_id),
+    external_session_id varchar(256),
+    status varchar(24) NOT NULL DEFAULT 'available' CHECK (status IN ('available','running','interrupted','completed','failed','closed')),
+    recovery_summary text,
+    last_resumed_at timestamptz,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS agent_session_agent ON agent_session(agent_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_execution (
+    execution_id varchar(64) PRIMARY KEY,
+    session_id varchar(64) NOT NULL REFERENCES agent_session(session_id),
+    agent_id varchar(64) NOT NULL REFERENCES agent(agent_id),
+    task_id varchar(64) REFERENCES task(task_id),
+    node_id varchar(64) REFERENCES execution_node(node_id),
+    runtime_provider_id varchar(64) REFERENCES runtime_provider(provider_id),
+    attempt integer NOT NULL CHECK (attempt > 0),
+    status varchar(24) NOT NULL DEFAULT 'running' CHECK (status IN ('queued','running','submitted','succeeded','failed','cancelled','interrupted')),
+    commit_sha varchar(64),
+    summary text,
+    error text,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    finished_at timestamptz,
+    UNIQUE(session_id, attempt)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS agent_execution_one_active_session ON agent_execution(session_id) WHERE status IN ('queued', 'running');
+CREATE INDEX IF NOT EXISTS agent_execution_task ON agent_execution(task_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS execution_event (
+    event_id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    event_key varchar(160) NOT NULL UNIQUE,
+    node_id varchar(64) REFERENCES execution_node(node_id),
+    execution_id varchar(64) REFERENCES agent_execution(execution_id),
+    session_id varchar(64) REFERENCES agent_session(session_id),
+    agent_id varchar(64) REFERENCES agent(agent_id),
+    task_id varchar(64) REFERENCES task(task_id),
+    sequence_no bigint,
+    event_type varchar(80) NOT NULL,
+    payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+    occurred_at timestamptz NOT NULL DEFAULT now(),
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE(node_id, sequence_no)
+);
+CREATE INDEX IF NOT EXISTS execution_event_task_time ON execution_event(task_id, occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS worktree (
+    worktree_id varchar(64) PRIMARY KEY,
+    task_id varchar(64) NOT NULL REFERENCES task(task_id),
+    agent_id varchar(64) REFERENCES agent(agent_id),
+    node_id varchar(64) REFERENCES execution_node(node_id),
+    path varchar(1024) NOT NULL,
+    branch_name varchar(256) NOT NULL,
+    base_commit varchar(64),
+    head_commit varchar(64),
+    status varchar(24) NOT NULL DEFAULT 'active' CHECK (status IN ('active','submitted','released','conflict')),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    released_at timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS worktree_task_active ON worktree(task_id) WHERE status = 'active';
+CREATE UNIQUE INDEX IF NOT EXISTS worktree_node_path ON worktree(node_id, path);
+
+CREATE TABLE IF NOT EXISTS retry_job (
+    retry_id varchar(64) PRIMARY KEY,
+    task_id varchar(64) REFERENCES task(task_id),
+    execution_id varchar(64) REFERENCES agent_execution(execution_id),
+    attempt integer NOT NULL CHECK (attempt > 0),
+    reason text NOT NULL,
+    status varchar(24) NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled','running','succeeded','failed','manual')),
+    next_run_at timestamptz NOT NULL DEFAULT now(),
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS bug (
+    bug_id varchar(64) PRIMARY KEY,
+    feature_id varchar(64) NOT NULL REFERENCES feature(feature_id),
+    title varchar(240) NOT NULL,
+    description text,
+    reproduction_steps text NOT NULL,
+    expected_result text,
+    actual_result text,
+    environment text,
+    tested_commit_sha varchar(64),
+    reporter_member_id varchar(64) NOT NULL REFERENCES member(member_id),
+    tester_agent_id varchar(64) REFERENCES agent(agent_id),
+    developer_agent_id varchar(64) REFERENCES agent(agent_id),
+    status varchar(32) NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','ASSIGNED','ACCEPTED','FIXING','READY_FOR_RETEST','VERIFYING','REOPENED','CLOSED','NEEDS_INFORMATION','WONT_FIX')),
+    current_iteration integer NOT NULL DEFAULT 1,
+    version integer NOT NULL DEFAULT 1,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    closed_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS bug_feature_status ON bug(feature_id, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS issue_iteration (
+    iteration_id varchar(64) PRIMARY KEY,
+    bug_id varchar(64) NOT NULL REFERENCES bug(bug_id),
+    iteration_no integer NOT NULL CHECK (iteration_no > 0),
+    developer_agent_id varchar(64) REFERENCES agent(agent_id),
+    tester_agent_id varchar(64) NOT NULL REFERENCES agent(agent_id),
+    fix_task_id varchar(64) REFERENCES task(task_id),
+    retest_task_id varchar(64) REFERENCES task(task_id),
+    fix_execution_id varchar(64) REFERENCES agent_execution(execution_id),
+    retest_execution_id varchar(64) REFERENCES agent_execution(execution_id),
+    status varchar(32) NOT NULL DEFAULT 'ASSIGNED' CHECK (status IN ('OPEN','ASSIGNED','ACCEPTED','FIXING','READY_FOR_RETEST','RETESTING','FAILED','PASSED','CLOSED')),
+    root_cause text,
+    fix_summary text,
+    commit_sha varchar(64),
+    developer_test_result text,
+    retest_result text,
+    rejection_reason text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE(bug_id, iteration_no)
+);
+
+CREATE TABLE IF NOT EXISTS bug_evidence (
+    evidence_id varchar(64) PRIMARY KEY,
+    bug_id varchar(64) NOT NULL REFERENCES bug(bug_id),
+    iteration_id varchar(64) REFERENCES issue_iteration(iteration_id),
+    evidence_type varchar(32) NOT NULL CHECK (evidence_type IN ('reproduction','commit','developer_test','retest')),
+    submitted_by_member_id varchar(64) REFERENCES member(member_id),
+    execution_id varchar(64) REFERENCES agent_execution(execution_id),
+    submitted_by_agent_id varchar(64) REFERENCES agent(agent_id),
+    commit_sha varchar(64),
+    content text,
+    passed boolean,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS bug_evidence_bug ON bug_evidence(bug_id, created_at);
+
+CREATE TABLE IF NOT EXISTS node_request_idempotency (
+    node_id varchar(64) NOT NULL REFERENCES execution_node(node_id),
+    operation varchar(160) NOT NULL,
+    request_key varchar(128) NOT NULL,
+    request_digest char(64) NOT NULL,
+    response jsonb,
+    PRIMARY KEY(node_id, operation, request_key)
+);
+
+CREATE TABLE IF NOT EXISTS collaboration_audit_event (
+    event_id bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+    project_id varchar(64) NOT NULL REFERENCES project(project_id),
+    actor_member_id varchar(64) REFERENCES member(member_id),
+    node_id varchar(64) REFERENCES execution_node(node_id),
+    agent_id varchar(64) REFERENCES agent(agent_id),
+    task_id varchar(64) REFERENCES task(task_id),
+    session_id varchar(64) REFERENCES agent_session(session_id),
+    execution_id varchar(64) REFERENCES agent_execution(execution_id),
+    bug_id varchar(64) REFERENCES bug(bug_id),
+    handoff_id varchar(64) REFERENCES handoff(handoff_id),
+    event_type varchar(80) NOT NULL,
+    occurred_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS collaboration_audit_project_event ON collaboration_audit_event(project_id, event_id DESC);
+
 COMMIT;

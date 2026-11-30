@@ -11,6 +11,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,7 +28,7 @@ public class Writes {
     @Transactional
     public Map<String, Object> apply(String auth, String key, String operation, Object payload,
             Function<String, Map<String, Object>> action, Consumer<String> authorizeReplay) {
-        String actor = actor(auth);
+        String actor = requireActor(auth);
         if (key == null || !key.matches("[!-~]{1,128}")) {
             throw new RuleViolation(422, "invalid_key", "请提供有效幂等键", "Idempotency-Key");
         }
@@ -59,7 +60,38 @@ public class Writes {
         return result;
     }
 
-    private String actor(String auth) {
+    @Transactional
+    public Map<String, Object> applyNode(String nodeId, String key, String operation, Object payload,
+            Supplier<Map<String, Object>> authenticate, Function<Map<String, Object>, Map<String, Object>> action) {
+        var node = authenticate.get();
+        if (key == null || !key.matches("[!-~]{1,128}")) {
+            throw new RuleViolation(422, "invalid_key", "请提供有效幂等键", "Idempotency-Key");
+        }
+        String requestHash = digest(json(payload));
+        store.execute("""
+                INSERT INTO node_request_idempotency (node_id, operation, request_key, request_digest)
+                VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+                """, nodeId, operation, key, requestHash);
+        var prior = store.one("""
+                SELECT request_digest, response::text AS response FROM node_request_idempotency
+                WHERE node_id = ? AND operation = ? AND request_key = ? FOR UPDATE
+                """, nodeId, operation, key);
+        if (!requestHash.equals(prior.get("request_digest"))) {
+            throw new RuleViolation(409, "idempotency_conflict", "幂等键已用于不同请求");
+        }
+        String saved = Store.text(prior, "response");
+        if (saved != null) {
+            return response(saved);
+        }
+        var result = action.apply(node);
+        store.execute("""
+                UPDATE node_request_idempotency SET response = CAST(? AS jsonb)
+                WHERE node_id = ? AND operation = ? AND request_key = ?
+                """, json(result), nodeId, operation, key);
+        return result;
+    }
+
+    public String requireActor(String auth) {
         if (auth != null && auth.regionMatches(true, 0, "Bearer ", 0, 7) && auth.length() > 7) {
             var row = store.one("""
                     SELECT m.member_id FROM member_access_token t JOIN member m USING (member_id)

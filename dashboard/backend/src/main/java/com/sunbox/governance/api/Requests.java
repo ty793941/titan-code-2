@@ -60,13 +60,15 @@ public final class Requests {
             @Size(max = 64) String specRevisionId) {}
 
     public record AssignTask(@NotNull @Positive Integer version,
-            @NotBlank @Size(max = 64) String assigneeMemberId,
+            @Size(max = 64) String assigneeMemberId,
+            @Size(max = 64) String assignedAgentId,
             @Size(max = 64) String verifierMemberId,
             @NotBlank @Size(max = 1000) String acceptanceCriteria,
-            @Size(max = 1000) String reason) implements Versioned {}
+            @Size(max = 1000) String reason,
+            java.time.OffsetDateTime dueAt) implements Versioned {}
 
     public record RespondHandoff(@NotNull @Positive Integer version,
-            @NotNull @Pattern(regexp = "ACCEPT|REJECT_ASSIGNMENT") String response,
+            @NotNull @Pattern(regexp = "ACCEPT|REJECT_ASSIGNMENT|REQUEST_INFO|BLOCKED") String response,
             @Size(max = 1000) String reason) implements Versioned {}
 
     public record Evidence(@NotNull @Positive Integer version,
@@ -83,4 +85,61 @@ public final class Requests {
 
     public record ConfirmTask(@NotNull @Positive Integer version,
             @NotNull @Positive Integer resultVersion) implements Versioned {}
+
+    public record RegisterNode(@NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{1,64}") String nodeId,
+            @NotBlank @Size(max = 200) String name,
+            @NotBlank @Size(max = 64) String projectId,
+            @NotNull java.util.Map<String, Object> capabilities,
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{32,128}") String deviceToken) {}
+
+    public record Heartbeat(@NotNull @Positive Integer version,
+            java.util.Map<String, Object> capabilities) implements Versioned {}
+
+    public record HandoffAction(@NotNull @Positive Integer version,
+            @Size(max = 64) String assigneeMemberId,
+            @NotBlank @Size(max = 1000) String reason) implements Versioned {}
+
+    public record RegisterAgent(@Size(max = 64) String agentId,
+            @Size(max = 64) String projectId,
+            @NotBlank @Pattern(regexp = "requirement-analyst|architect|developer|tester|reviewer|delivery-manager|collaboration-coordinator") String role,
+            @Size(max = 64) String nodeId,
+            java.util.List<String> permissions) {}
+
+    public record AuthorizeNode(@NotNull @Positive Integer version,
+            @NotBlank @Size(max = 64) String nodeId,
+            java.util.List<String> permissions) implements Versioned {}
+
+    public record CreateSession(@NotBlank @Size(max = 64) String taskId,
+            @Size(max = 64) String nodeId,
+            @Size(max = 256) String externalSessionId,
+            @Size(max = 1000) String recoverySummary) {}
+
+    public record CreateExecution(@NotNull @Positive Integer version,
+            @Size(max = 64) String runtimeProviderId) implements Versioned {}
+
+    public record EventInput(@NotBlank @Size(max = 95) String eventKey,
+            @NotNull @Positive Long sequenceNo,
+            @NotBlank @Size(max = 80) String eventType,
+            java.util.Map<String, Object> payload,
+            java.time.OffsetDateTime occurredAt) {}
+
+    public record CreateBug(@NotBlank @Size(max = 240) String title,
+            @NotBlank @Size(max = 4000) String reproductionSteps,
+            String description, String expectedResult, String actualResult,
+            String environment, @NotBlank @Pattern(regexp = SHA) String testedCommitSha,
+            @NotBlank @Size(max = 64) String testerAgentId,
+            @NotNull @Size(min = 1, max = 20) List<@NotBlank @Size(max = 4000) String> evidence) {}
+
+    public record SubmitFix(@NotNull @Positive Integer version,
+            @NotBlank @Size(max = 64) String executionId,
+            @NotBlank @Pattern(regexp = SHA) String commitSha,
+            @NotBlank @Size(max = 4000) String rootCause,
+            @NotBlank @Size(max = 4000) String fixSummary,
+            @NotBlank @Size(max = 4000) String developerTestResult) implements Versioned {}
+
+    public record SubmitRetest(@NotNull @Positive Integer version,
+            @NotBlank @Size(max = 64) String executionId,
+            @NotNull Boolean passed, @NotBlank @Pattern(regexp = SHA) String commitSha,
+            @NotBlank @Size(max = 4000) String retestResult,
+            @Size(max = 4000) String rejectionReason) implements Versioned {}
 }

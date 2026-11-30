@@ -1,6 +1,7 @@
 package com.sunbox.governance.repository;
 
 import java.util.Map;
+import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -18,6 +19,14 @@ public class Store {
 
     public void execute(String sql, Object... args) {
         jdbc.update(sql, args);
+    }
+
+    public int update(String sql, Object... args) {
+        return jdbc.update(sql, args);
+    }
+
+    public List<Map<String, Object>> list(String sql, Object... args) {
+        return jdbc.queryForList(sql, args);
     }
 
     public String role(String projectId, String memberId) {

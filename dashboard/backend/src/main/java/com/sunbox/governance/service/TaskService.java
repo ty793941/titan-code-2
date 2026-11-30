@@ -108,30 +108,76 @@ public class TaskService {
 
     public Map<String, Object> assign(String actor, String taskId, Requests.AssignTask body) {
         var current = context(actor, taskId, Role.OWNER);
-        requireState(current, body, "pending", "assigned", "accepted");
+        requireState(current, body, "pending", "assigned", "accepted", "blocked");
+        ensureExecutionStopped(taskId);
         String executor = body.assigneeMemberId();
-        String verifier = body.verifierMemberId() == null ? actor : body.verifierMemberId();
         String project = text(current.feature(), "project_id");
+        if (body.assignedAgentId() != null) {
+            var agent = store.one("""
+                    SELECT member_id FROM agent WHERE agent_id = ? AND project_id = ? AND status <> 'disabled'
+                    """, body.assignedAgentId(), project);
+            if (agent == null || (executor != null && !executor.equals(agent.get("member_id")))) {
+                throw new RuleViolation(422, "invalid_assigned_agent", "请选择当前项目内属于接收成员的 Agent", "assigned_agent_id");
+            }
+            executor = text(agent, "member_id");
+        }
+        String verifier = body.verifierMemberId() == null ? actor : body.verifierMemberId();
         requireMember(project, executor, "assignee_member_id");
         requireMember(project, verifier, "verifier_member_id");
+        return assignTask(actor, current, executor, verifier, body.assignedAgentId(), body.acceptanceCriteria(),
+                body.reason(), body.dueAt());
+    }
+
+    Map<String, Object> createAgentTask(String actor, Map<String, Object> feature, String title, String type,
+            String criteria, String agentId, String executor) {
+        var task = store.one("""
+                INSERT INTO task (task_id, feature_id, title, task_type, acceptance_criteria, spec_revision_id)
+                VALUES (?, ?, ?, ?, ?, ?) RETURNING *
+                """, "TASK-" + randomId(), feature.get("feature_id"), title, type, criteria,
+                feature.get("current_spec_revision_id"));
+        event(task, feature, actor, "task.created", Map.of());
+        return assignTask(actor, new Context(feature, task), executor, text(feature, "owner_member_id"),
+                agentId, criteria, null, null);
+    }
+
+    private Map<String, Object> assignTask(String actor, Context current, String executor, String verifier,
+            String agentId, String criteria, String reason, java.time.OffsetDateTime dueAt) {
+        String taskId = text(current.task(), "task_id");
         store.execute("""
-                UPDATE handoff SET status = 'superseded' WHERE task_id = ? AND status IN ('pending', 'accepted')
+                UPDATE handoff SET status = 'superseded'
+                WHERE task_id = ? AND status IN ('pending', 'accepted', 'blocked', 'in_progress')
                 """, taskId);
         String handoffId = "HANDOFF-" + randomId();
         store.execute("""
                 INSERT INTO handoff (handoff_id, task_id, sender_member_id, recipient_member_id,
-                    acceptance_criteria, status, reason)
-                VALUES (?, ?, ?, ?, ?, 'pending', ?)
-                """, handoffId, taskId, actor, executor, body.acceptanceCriteria(), body.reason());
+                    recipient_agent_id, acceptance_criteria, status, reason, due_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, COALESCE(?, now() + interval '24 hours'))
+                """, handoffId, taskId, actor, executor, agentId, criteria, reason, dueAt);
         var task = update(taskId, """
                 status = 'assigned', assignee_member_id = ?, verifier_member_id = ?,
-                delegated_by_member_id = ?, acceptance_criteria = ?
-                """, executor, verifier, actor, body.acceptanceCriteria());
+                assigned_agent_id = ?, delegated_by_member_id = ?, acceptance_criteria = ?
+                """, executor, verifier, agentId, actor, criteria);
         return event(task, current.feature(), actor, "task.assigned", Map.of("handoff_id", handoffId));
     }
 
+    private void ensureExecutionStopped(String taskId) {
+        if (store.one("SELECT 1 FROM agent_execution WHERE task_id = ? AND status IN ('queued', 'running')", taskId) != null) {
+            throw new RuleViolation(409, "active_execution_exists", "需要先终止当前执行");
+        }
+    }
+
+    void completeAgentTask(String actor, String taskId) {
+        var current = context(actor, taskId, Role.ASSIGNEE);
+        store.execute("""
+                UPDATE handoff SET status = 'completed' WHERE task_id = ? AND status IN ('accepted','in_progress')
+                """, taskId);
+        var completed = update(taskId, "status = 'completed'");
+        event(completed, current.feature(), actor, "task.agent_completed", Map.of());
+    }
+
     private void requireMember(String project, String member, String field) {
-        if (store.role(project, member) == null) {
+        if (member == null || !Set.of("project_owner", "approver", "admin", "member").contains(
+                java.util.Objects.toString(store.role(project, member), ""))) {
             throw new RuleViolation(422, "invalid_member", "请选择项目内有效成员", field);
         }
     }
@@ -157,21 +203,99 @@ public class TaskService {
         String taskId = text(handoff(actor, handoffId), "task_id");
         var current = context(actor, taskId, Role.ASSIGNEE);
         var handoff = store.one("SELECT * FROM handoff WHERE handoff_id = ? FOR UPDATE", handoffId);
-        requireState(current, body, "assigned");
-        if (!"pending".equals(handoff.get("status"))) {
-            throw new RuleViolation(409, "invalid_handoff_state", "仅当前待确认委派可以响应");
+        requireState(current, body, "assigned", "accepted");
+        boolean pending = "pending".equals(handoff.get("status"));
+        boolean blockAccepted = "BLOCKED".equals(body.response()) && "accepted".equals(handoff.get("status"));
+        if ((!pending && !blockAccepted) || store.one("""
+                SELECT 1 FROM handoff WHERE handoff_id = ? AND (due_at IS NULL OR due_at > now() OR NOT ?)
+                """, handoffId, pending) == null) {
+            throw new RuleViolation(409, "invalid_handoff_state", "交接已超时或不允许当前反馈");
         }
         boolean accepted = "ACCEPT".equals(body.response());
-        requireReason(!accepted, body.reason(), "拒接须填写原因");
+        requireReason(!accepted, body.reason(), "拒接、补充信息或阻塞须填写原因");
+        if ("REQUEST_INFO".equals(body.response())) {
+            store.execute("UPDATE handoff SET reason = COALESCE(?, reason) WHERE handoff_id = ?", body.reason(), handoffId);
+            var updated = update(taskId, "status = status");
+            return event(updated, current.feature(), actor, "handoff.info_requested",
+                    Map.of("handoff_id", handoffId, "reason", body.reason()));
+        }
+        if ("BLOCKED".equals(body.response())) {
+            store.execute("""
+                    UPDATE handoff SET blocked_from = status, status = CASE WHEN ? THEN status ELSE 'blocked' END,
+                        reason = ? WHERE handoff_id = ?
+                    """, pending, body.reason(), handoffId);
+            var blocked = update(taskId, pending ? "status = 'assigned'" : "status = 'blocked'");
+            return event(blocked, current.feature(), actor, "handoff.blocked",
+                    Map.of("handoff_id", handoffId, "reason", body.reason()));
+        }
         store.execute("""
                 UPDATE handoff SET status = ?, reason = COALESCE(?, reason), responded_at = now()
                 WHERE handoff_id = ?
                 """, accepted ? "accepted" : "rejected", body.reason(), handoffId);
         var task = accepted ? update(taskId, "status = 'accepted'") : update(taskId, """
-                status = 'pending', assignee_member_id = NULL, verifier_member_id = NULL, delegated_by_member_id = NULL
+                status = 'pending', assignee_member_id = NULL, assigned_agent_id = NULL,
+                verifier_member_id = NULL, delegated_by_member_id = NULL
                 """);
         return event(task, current.feature(), actor, accepted ? "handoff.accepted" : "handoff.rejected",
                 Map.of("handoff_id", handoffId));
+    }
+
+    public void authorizeHandoffManagement(String actor, String handoffId) {
+        var row = CollaborationService.found(store.one("SELECT task_id FROM handoff WHERE handoff_id = ?", handoffId),
+                "handoff_not_found", "未找到交接");
+        context(actor, text(row, "task_id"), Role.OWNER);
+    }
+
+    public Map<String, Object> manageHandoff(String actor, String handoffId, String action, Requests.HandoffAction body) {
+        authorizeHandoffManagement(actor, handoffId);
+        var handoff = store.one("SELECT * FROM handoff WHERE handoff_id = ? FOR UPDATE", handoffId);
+        String taskId = text(handoff, "task_id");
+        var current = context(actor, taskId, Role.OWNER);
+        if ("timeout".equals(action)) {
+            requireState(current, body, "assigned");
+            if (!"pending".equals(handoff.get("status")) || store.one("""
+                    SELECT 1 FROM handoff WHERE handoff_id = ? AND due_at <= now()
+                    """, handoffId) == null) {
+                throw new RuleViolation(409, "handoff_timeout_unavailable", "交接尚未超过接收期限");
+            }
+            store.execute("UPDATE handoff SET status = 'timed_out', reason = ? WHERE handoff_id = ?",
+                    body.reason(), handoffId);
+            var pending = update(taskId, """
+                    status = 'pending', assignee_member_id = NULL, assigned_agent_id = NULL,
+                    verifier_member_id = NULL, delegated_by_member_id = NULL
+                    """);
+            return event(pending, current.feature(), actor, "handoff.timed_out",
+                    Map.of("handoff_id", handoffId, "reason", body.reason()));
+        }
+        if ("unblock".equals(action)) {
+            requireState(current, body, "blocked");
+            if (!"blocked".equals(handoff.get("status")) || !"accepted".equals(handoff.get("blocked_from"))) {
+                throw new RuleViolation(409, "handoff_unblock_unavailable", "只有已接收后阻塞的交接可以解除");
+            }
+            store.execute("UPDATE handoff SET status = 'accepted', blocked_from = NULL WHERE handoff_id = ?", handoffId);
+            return event(update(taskId, "status = 'accepted'"), current.feature(), actor, "handoff.unblocked",
+                    Map.of("handoff_id", handoffId, "reason", body.reason()));
+        }
+        requireState(current, body, "assigned", "accepted", "blocked", "in_progress", "pending");
+        if (!Set.of("pending", "accepted", "blocked", "in_progress", "rejected", "timed_out").contains(handoff.get("status"))
+                || store.one("""
+                    SELECT 1 FROM handoff WHERE task_id = ? AND created_at >
+                        (SELECT created_at FROM handoff WHERE handoff_id = ?)
+                    """, taskId, handoffId) != null) {
+            throw new RuleViolation(409, "handoff_takeover_unavailable", "请处理当前任务的最新交接");
+        }
+        ensureExecutionStopped(taskId);
+        if (Set.of("pending", "accepted", "blocked", "in_progress").contains(handoff.get("status"))) {
+            store.execute("UPDATE handoff SET status = 'taken_over', reason = ? WHERE handoff_id = ?",
+                    body.reason(), handoffId);
+        }
+        String assignee = body.assigneeMemberId() == null ? actor : body.assigneeMemberId();
+        requireMember(text(current.feature(), "project_id"), assignee, "assignee_member_id");
+        var pending = update(taskId, "status = 'pending'");
+        event(pending, current.feature(), actor, "handoff.taken_over",
+                Map.of("handoff_id", handoffId, "reason", body.reason()));
+        return assignTask(actor, new Context(current.feature(), pending), assignee, actor, null,
+                text(pending, "acceptance_criteria"), body.reason(), null);
     }
 
     public Map<String, Object> start(String actor, String taskId, Requests.Version body) {
@@ -179,6 +303,7 @@ public class TaskService {
         requireState(current, body, "accepted");
         String revision = baseline(current);
         var task = update(taskId, "status = 'in_progress', spec_revision_id = ?", revision);
+        store.execute("UPDATE handoff SET status = 'in_progress' WHERE task_id = ? AND status = 'accepted'", taskId);
         return event(task, current.feature(), actor, "task.started",
                 revision == null ? Map.of() : Map.of("baseline_revision_id", revision));
     }
@@ -246,6 +371,9 @@ public class TaskService {
                 WHERE task_id = ? AND result_version = ?
                 """, body.decision(), actor, body.reason(), taskId, body.resultVersion());
         var task = update(taskId, "status = ?", accepted ? "completed" : "rework");
+        if (accepted) {
+            store.execute("UPDATE handoff SET status = 'completed' WHERE task_id = ? AND status = 'in_progress'", taskId);
+        }
         return event(task, current.feature(), actor, "task.verified", Map.of("decision", body.decision()));
     }
 
