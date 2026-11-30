@@ -165,10 +165,10 @@ def run():
                 "branch_name": branch, "base_commit": base_commit,
             }
             if os.environ.get("STAGE2_RUNTIME_HTTP") == "1":
-                lease = expect(post(lease_path, lease_data, devices[role], f"lease-{label}"), 201)
+                lease = expect(post(lease_path, lease_data, devices[role], f"lease-{label}"), 200)
                 finish_path = f"{lease_path}/{lease['lease_id']}/finish"
                 expect(post(finish_path, {"version": lease["version"], "status": "succeeded",
-                                         "commit_sha": result, "summary": "工作区执行结束"}, devices[role],
+                                         "commit_sha": result}, devices[role],
                             f"finish-{label}"), 200)
             else:
                 # 中心服务独立回归中，由节点执行器负责写入的字段通过真实 Git checkout 结果提供。
