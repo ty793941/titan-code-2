@@ -1,0 +1,320 @@
+package com.sunbox.governance.runtime;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.ApplicationArguments;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Component;
+
+@Component
+@ConditionalOnProperty(name = "governance.node.enabled", havingValue = "true")
+public class LocalExecutionNode implements ApplicationRunner {
+    private static final Logger LOGGER = LoggerFactory.getLogger(LocalExecutionNode.class);
+    private final Environment env;
+    private final ObjectMapper json;
+    private final WorktreeValidator worktrees = new WorktreeValidator();
+    private final java.util.concurrent.ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
+
+    public LocalExecutionNode(Environment env, ObjectMapper json) {
+        this.env = env;
+        this.json = json;
+    }
+
+    @Override
+    public void run(ApplicationArguments args) throws Exception {
+        var center = new NodeCenterClient(URI.create(required("CENTER_URL")), required("ID"),
+                required("DEVICE_TOKEN"), json);
+        var runtime = new OpenCodeAdapter(URI.create(required("OPENCODE_URL")),
+                env.getProperty("NODE_OPENCODE_USERNAME", "opencode"),
+                env.getProperty("NODE_OPENCODE_PASSWORD"), json);
+        var spool = new EventSpool(Path.of(required("SPOOL_FILE")), 1_000, json);
+        String memberToken = env.getProperty("NODE_MEMBER_TOKEN");
+        if (memberToken != null && !memberToken.isBlank()) {
+            center.register(memberToken, required("PROJECT_ID"), required("NAME"), capabilities(runtime));
+        }
+
+        center.heartbeat(capabilities(runtime));
+        workers.scheduleWithFixedDelay(() -> synchronize(center, runtime, spool), 0, 10, TimeUnit.SECONDS);
+        String taskFile = env.getProperty("NODE_TASK_FILE");
+        if (taskFile != null && !taskFile.isBlank()) {
+            var task = json.readTree(Path.of(taskFile).toFile());
+            workers.execute(() -> executeTask(center, runtime, spool, task));
+        }
+    }
+
+    @PreDestroy
+    void stop() {
+        workers.shutdownNow();
+    }
+
+    private Map<String, Object> capabilities(AgentRuntime runtime) {
+        try {
+            var health = runtime.health();
+            return Map.of("runtime", "opencode", "version", health.version(), "ready", health.healthy());
+        } catch (IOException error) {
+            return Map.of("runtime", "opencode", "ready", false);
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            return Map.of("runtime", "opencode", "ready", false);
+        }
+    }
+
+    private void synchronize(NodeCenterClient center, AgentRuntime runtime, EventSpool spool) {
+        try {
+            center.heartbeat(capabilities(runtime));
+            center.flush(spool);
+        } catch (IOException error) {
+            LOGGER.warn("node_sync_failed error_type={}", error.getClass().getSimpleName());
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void executeTask(NodeCenterClient center, AgentRuntime runtime, EventSpool spool, JsonNode task) {
+        String taskId = field(task, "task_id");
+        String executionId = field(task, "execution_id");
+        int version = task.path("task_version").asInt();
+        String revision = task.path("spec_revision_id").asText(null);
+        try {
+            Path repository = Path.of(required("REPOSITORY"));
+            Path root = Path.of(required("WORKTREE_ROOT")).toRealPath();
+            var binding = new WorktreeValidator.Binding(repository, Path.of(field(task, "worktree_path")),
+                    field(task, "branch_name"), field(task, "base_commit"));
+            Path worktree = worktrees.validate(binding);
+            if (!worktree.startsWith(root) || worktree.equals(root)) {
+                throw new IllegalArgumentException("任务工作区位于节点授权目录之外");
+            }
+            String prompt = Files.readString(Path.of(field(task, "prompt_file")));
+            while (!Thread.currentThread().isInterrupted()) {
+                worktrees.validate(binding);
+                var claim = new HashMap<String, Object>(Map.of("execution_id", executionId, "task_version", version,
+                        "worktree_path", worktree.toString(), "branch_name", binding.branch(),
+                        "base_commit", binding.baseCommit()));
+                if (revision != null) {
+                    claim.put("spec_revision_id", revision);
+                }
+                String lease = center.claim(taskId, executionId, claim).path("lease_id").asText();
+                var state = center.lease(taskId, lease);
+                String outcome = state.path("execution_status").asText();
+                if ("active".equals(state.path("status").asText())) {
+                    outcome = executeAttempt(center, runtime, spool, task, binding, worktree, prompt,
+                            taskId, executionId, lease, state);
+                }
+                if (!"failed".equals(outcome)) {
+                    return;
+                }
+                JsonNode retry = waitForRetry(center, taskId, executionId);
+                if (!"scheduled".equals(retry.path("status").asText())) {
+                    return;
+                }
+                executionId = field(retry, "execution_id");
+                version = retry.path("task_version").asInt();
+                revision = retry.path("spec_revision_id").asText(null);
+            }
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | IllegalArgumentException error) {
+            LOGGER.warn("node_task_stopped task_id={} execution_id={} error_type={}",
+                    taskId, executionId, error.getClass().getSimpleName());
+        }
+    }
+
+    private String executeAttempt(NodeCenterClient center, AgentRuntime runtime, EventSpool spool, JsonNode task,
+            WorktreeValidator.Binding binding, Path worktree, String prompt, String taskId, String executionId,
+            String lease, JsonNode state) throws IOException, InterruptedException {
+        int version = state.path("version").asInt();
+        if (!state.path("fresh").asBoolean()) {
+            throw new IOException("已过期租约需要确认原执行已停止");
+        }
+        String externalId = state.path("external_session_id").asText(null);
+        var session = externalId == null ? runtime.createSession(worktree, taskId)
+                : runtime.resumeSession(worktree, externalId);
+        center.leaseAction(taskId, lease, "session", "session-" + version,
+                Map.of("version", version, "external_session_id", session.id()));
+        String messageId = "msg_" + UUID.nameUUIDFromBytes(executionId.getBytes(StandardCharsets.UTF_8))
+                .toString().replace("-", "");
+        var request = new AgentRuntime.Prompt(messageId, field(task, "provider"), field(task, "model"), prompt);
+        spool.append(executionId, "execution.started", Map.of());
+        String status;
+        String reason = null;
+        try (var sse = Executors.newVirtualThreadPerTaskExecutor(); var stream = runtime.subscribe(session)) {
+            var messages = runtime.messages(session);
+            if (!sent(messages, messageId)) {
+                runtime.send(session, request);
+            }
+            var read = sse.submit(stream::next);
+            Instant deadline = Instant.now().plus(Duration.ofMinutes(5));
+            Instant renewAt = Instant.now().plusSeconds(25);
+            while (true) {
+                var result = result(runtime.messages(session), messageId);
+                if (result != null) {
+                    status = result;
+                    if ("failed".equals(status)) {
+                        reason = "runtime_error";
+                    }
+                    break;
+                }
+                if (Instant.now().isAfter(deadline)) {
+                    if (!runtime.interrupt(session)) {
+                        throw new IOException("无法确认 OpenCode 已停止");
+                    }
+                    status = "failed";
+                    reason = "runtime_timeout";
+                    break;
+                }
+                if (Instant.now().isAfter(renewAt)) {
+                    var renewed = center.leaseAction(taskId, lease, "renew", "renew-" + version,
+                            Map.of("version", version));
+                    version = renewed.path("version").asInt();
+                    renewAt = Instant.now().plusSeconds(25);
+                }
+                if (read == null) {
+                    Thread.sleep(2_000);
+                    continue;
+                }
+                try {
+                    var event = read.get(2, TimeUnit.SECONDS);
+                    if (event == null) {
+                        read = null;
+                    } else {
+                        record(spool, executionId, event);
+                        read = sse.submit(stream::next);
+                    }
+                } catch (TimeoutException ignored) {
+                    // OpenCode 在空闲期间不会持续发送任务事件，循环仍会定期续租。
+                } catch (ExecutionException error) {
+                    read = null;
+                    spool.append(executionId, "runtime.event_disconnected", Map.of());
+                }
+            }
+        } catch (IOException error) {
+            if (!runtime.interrupt(session)) {
+                throw error;
+            }
+            status = "failed";
+            reason = "runtime_error";
+        }
+        var body = new HashMap<String, Object>(Map.of("version", version, "status", status));
+        if (reason != null) {
+            body.put("reason", reason);
+        }
+        if ("succeeded".equals(status)) {
+            worktrees.validate(binding);
+            String commit = worktrees.head(worktree);
+            if (!commit.equals(binding.baseCommit()) || "HEAD".equals(binding.branch())) {
+                body.put("commit_sha", commit);
+            }
+        }
+        spool.append(executionId, "execution." + status, Map.of());
+        finish(center, taskId, lease, body);
+        return status;
+    }
+
+    private void finish(NodeCenterClient center, String taskId, String lease, Map<String, Object> body)
+            throws IOException, InterruptedException {
+        while (true) {
+            try {
+                center.leaseAction(taskId, lease, "finish", "finish-" + lease, body);
+                return;
+            } catch (NodeCenterClient.CenterFailure error) {
+                if (!error.retryable()) {
+                    throw error;
+                }
+            } catch (IOException error) {
+                LOGGER.warn("node_finish_pending task_id={} lease_id={}", taskId, lease);
+            }
+            Thread.sleep(5_000);
+        }
+    }
+
+    private JsonNode waitForRetry(NodeCenterClient center, String taskId, String executionId)
+            throws IOException, InterruptedException {
+        while (true) {
+            var retry = center.retry(taskId, executionId);
+            if (!"scheduled".equals(retry.path("status").asText()) || retry.path("ready").asBoolean()) {
+                return retry;
+            }
+            Thread.sleep(2_000);
+        }
+    }
+
+    private boolean sent(JsonNode messages, String messageId) {
+        for (var message : messages) {
+            if (messageId.equals(message.path("info").path("id").asText())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String result(JsonNode messages, String messageId) {
+        for (var message : messages) {
+            var info = message.path("info");
+            if (!"assistant".equals(info.path("role").asText())
+                    || !messageId.equals(info.path("parentID").asText())) {
+                continue;
+            }
+            var error = info.path("error");
+            if ("MessageAbortedError".equals(error.path("name").asText())) {
+                return "interrupted";
+            }
+            if (!error.isMissingNode() && !error.isNull()) {
+                return "failed";
+            }
+            if (info.path("time").path("completed").isNumber() && "stop".equals(info.path("finish").asText())) {
+                return "succeeded";
+            }
+        }
+        return null;
+    }
+
+    private void record(EventSpool spool, String executionId, AgentRuntime.Event event) throws IOException {
+        // 事件内容可能携带工具输出、提示词或凭证。仅上传运行时已知类型及有限状态。
+        switch (event.type()) {
+            case "session.status" -> {
+                String state = event.properties().path("status").path("type").asText();
+                if (java.util.Set.of("busy", "idle", "retry").contains(state)) {
+                    spool.append(executionId, event.type(), Map.of("state", state));
+                }
+            }
+            case "message.updated", "message.part.updated", "session.error", "session.idle", "session.diff" ->
+                    spool.append(executionId, event.type(), Map.of());
+            default -> { }
+        }
+    }
+
+    private String required(String key) {
+        String value = env.getProperty("NODE_" + key);
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("缺少节点配置 NODE_" + key);
+        }
+        return value;
+    }
+
+    private String field(JsonNode data, String key) {
+        String value = data.path(key).asText();
+        if (value.isBlank()) {
+            throw new IllegalArgumentException("缺少任务配置 " + key);
+        }
+        return value;
+    }
+}
