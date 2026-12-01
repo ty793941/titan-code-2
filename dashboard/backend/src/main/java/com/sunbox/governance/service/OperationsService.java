@@ -116,9 +116,24 @@ public class OperationsService {
                         AS execution_failure_rate,
                     round(avg(extract(epoch FROM (finished_at - started_at)))
                         FILTER (WHERE finished_at >= started_at), 2) AS average_execution_seconds,
-                    'unavailable' AS cost_status
-                FROM executions
+                    count(u.execution_id) AS executions_with_model_usage,
+                    sum(u.input_tokens) AS model_input_tokens,
+                    sum(u.output_tokens) AS model_output_tokens,
+                    count(u.estimated_cost_usd) AS executions_with_cost_estimate,
+                    sum(u.estimated_cost_usd) AS estimated_cost_usd,
+                    CASE WHEN count(u.estimated_cost_usd) = 0 THEN 'unavailable'
+                        WHEN count(u.estimated_cost_usd) < count(*) THEN 'partial'
+                        ELSE 'available' END AS cost_status
+                FROM executions LEFT JOIN agent_execution_usage u USING (execution_id)
                 """, projectId);
+        counts.put("usage_by_model", store.list("""
+                SELECT u.provider_id, u.model_id, count(*) AS executions, sum(u.input_tokens) AS input_tokens,
+                    sum(u.output_tokens) AS output_tokens, count(u.estimated_cost_usd) AS executions_with_cost_estimate,
+                    sum(u.estimated_cost_usd) AS estimated_cost_usd
+                FROM agent_execution_usage u JOIN agent_execution e USING (execution_id)
+                JOIN agent a USING (agent_id) WHERE a.project_id = ?
+                GROUP BY u.provider_id, u.model_id ORDER BY executions DESC, u.provider_id, u.model_id LIMIT ?
+                """, projectId, limit));
         counts.put("members", memberLoad(projectId, limit));
         counts.put("executions_by_agent", store.list("""
                 SELECT a.agent_id AS id, a.role AS title, a.status, a.updated_at AS occurred_at, 'agent' AS type,

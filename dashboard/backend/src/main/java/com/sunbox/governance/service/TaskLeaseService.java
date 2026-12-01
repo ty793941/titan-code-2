@@ -185,6 +185,17 @@ public class TaskLeaseService {
             if (execution == null) {
                 throw conflict("execution_already_finished", "执行尝试已结束");
             }
+            if (body.usage() != null) {
+                var usage = body.usage();
+                if (!"opencode".equals(execution.get("runtime_provider_id"))) {
+                    throw new RuleViolation(422, "invalid_execution_usage", "模型用量须来自 OpenCode 执行", "usage");
+                }
+                store.execute("""
+                        INSERT INTO agent_execution_usage(execution_id, provider_id, model_id, input_tokens,
+                            output_tokens, estimated_cost_usd) VALUES (?, ?, ?, ?, ?, ?)
+                        """, execution.get("execution_id"), usage.providerId(), usage.modelId(), usage.inputTokens(),
+                        usage.outputTokens(), usage.estimatedCostUsd());
+            }
             String sessionState = switch (body.status()) {
                 case "succeeded" -> "available";
                 case "interrupted" -> "interrupted";

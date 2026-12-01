@@ -260,8 +260,9 @@ public class LocalExecutionNode implements ApplicationRunner {
         String status;
         String reason = null;
         JsonNode reply = null;
+        JsonNode messages = null;
         try (var sse = Executors.newVirtualThreadPerTaskExecutor(); var stream = runtime.subscribe(session)) {
-            var messages = runtime.messages(session);
+            messages = runtime.messages(session);
             if (!sent(messages, messageId)) {
                 runtime.send(session, request);
             }
@@ -269,7 +270,8 @@ public class LocalExecutionNode implements ApplicationRunner {
             Instant deadline = Instant.now().plus(Duration.ofMinutes(5));
             Instant renewAt = Instant.now().plusSeconds(25);
             while (true) {
-                reply = completedReply(runtime.messages(session), messageId);
+                messages = runtime.messages(session);
+                reply = completedReply(messages, messageId);
                 if (reply != null) {
                     var error = reply.path("info").path("error");
                     status = error.isMissingNode() || error.isNull() ? "succeeded"
@@ -323,6 +325,10 @@ public class LocalExecutionNode implements ApplicationRunner {
         if (reason != null) {
             body.put("reason", reason);
         }
+        var usage = OpenCodeUsage.from(messages, request);
+        if (usage != null && validator.validate(usage).isEmpty()) {
+            body.put("usage", usage);
+        }
         if ("succeeded".equals(status)) {
             if (bugAction.isEmpty()) {
                 worktrees.validate(binding);
@@ -357,8 +363,11 @@ public class LocalExecutionNode implements ApplicationRunner {
                 }
                 LOGGER.warn("node_bug_result_rejected execution_id={} detail={}", executionId, error.getMessage());
                 status = "failed";
-                finish(center, taskId, lease,
-                        Map.of("version", version, "status", status, "reason", "bug_result_rejected"));
+                body.put("status", status);
+                body.put("reason", "bug_result_rejected");
+                body.remove("bug_result");
+                body.remove("commit_sha");
+                finish(center, taskId, lease, body);
             }
             spool.append(executionId, "execution." + status, Map.of());
         } else {

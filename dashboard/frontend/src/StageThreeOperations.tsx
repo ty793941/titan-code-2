@@ -69,7 +69,9 @@ const metrics = [
   ['features', 'Feature'], ['pending_tasks', '待完成任务'], ['blocked_tasks', '阻塞任务'],
   ['active_nodes', '在线节点'], ['active_agents', '活跃 Agent'], ['finished_executions', '已结束执行'],
   ['failed_executions', '失败执行'], ['execution_failure_rate', '执行失败率'],
-  ['average_execution_seconds', '平均执行用时'], ['cost_status', '执行成本数据'],
+  ['average_execution_seconds', '平均执行用时'], ['model_input_tokens', '已记录输入 Token'],
+  ['model_output_tokens', '已记录输出 Token'], ['estimated_cost_usd', '已记录估算费用'],
+  ['cost_status', '费用数据覆盖'],
 ] as const
 
 type Team = { team_id: string; name: string; version: number; members: { member_id: string; display_name: string }[] }
@@ -126,10 +128,13 @@ function Teams({ prefix, token, refresh }: { prefix: string; token: string; refr
 }
 
 function metricText(key: string, value: unknown): string {
-  if (key === 'cost_status') return value === 'unavailable' || !value ? '暂无' : String(value)
+  if (key === 'cost_status') return value === 'available' ? '全部' : value === 'partial' ? '部分' : '暂无'
   if (typeof value !== 'number') return '—'
   if (key === 'execution_failure_rate') return new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 1 }).format(value)
   if (key === 'average_execution_seconds') return Math.round(value).toLocaleString('zh-CN') + ' 秒'
+  if (key === 'estimated_cost_usd') return new Intl.NumberFormat('zh-CN', {
+    style: 'currency', currency: 'USD', maximumFractionDigits: 10,
+  }).format(value)
   return value.toLocaleString('zh-CN')
 }
 

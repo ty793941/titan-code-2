@@ -2,12 +2,17 @@ package com.sunbox.governance.api;
 
 import com.sunbox.governance.service.TaskLeaseService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
+import java.math.BigDecimal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -38,7 +43,15 @@ public class NodeExecutionController {
             @NotBlank @Pattern(regexp = "succeeded|failed|interrupted") String status,
             @Pattern(regexp = SHA) String commitSha,
             @Pattern(regexp = "runtime_timeout|runtime_error|interrupted|invalid_bug_result|bug_result_rejected") String reason,
-            @Valid BugResult bugResult) {}
+            @Valid BugResult bugResult, @Valid Usage usage) {}
+
+    public record Usage(
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9_./:@-]{1,120}") String providerId,
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9_./:@-]{1,200}") String modelId,
+            @NotNull @PositiveOrZero @Max(1000000000L) Long inputTokens,
+            @NotNull @PositiveOrZero @Max(1000000000L) Long outputTokens,
+            @DecimalMin(value = "0", inclusive = false) @Digits(integer = 10, fraction = 10)
+            BigDecimal estimatedCostUsd) {}
 
     public record BugResult(@Valid BugReport report, @Valid BugFix fix, @Valid BugRetest retest) {
         @com.fasterxml.jackson.annotation.JsonIgnore

@@ -77,6 +77,15 @@ def main():
     assert data["source_status"] == "live"
     assert {item["id"] for item in data["search"]} == {feature}
     assert data["metrics"]["blocked_tasks"] == 1 and data["metrics"]["failed_executions"] == 1
+    assert data["metrics"]["cost_status"] == "unavailable"
+    assert data["metrics"]["model_input_tokens"] is None
+    fixture(f"""INSERT INTO agent_execution_usage(execution_id, provider_id, model_id,
+        input_tokens, output_tokens, estimated_cost_usd)
+        VALUES ('{execution}', 'provider-fixture', 'model-fixture', 12, 4, 0.001);""")
+    measured = expect(get(prefix + "/operations", tokens[owner]), 200)["metrics"]
+    assert measured["cost_status"] == "available" and measured["estimated_cost_usd"] == 0.001
+    assert measured["model_input_tokens"] == 12 and measured["model_output_tokens"] == 4
+    assert measured["usage_by_model"][0]["model_id"] == "model-fixture"
     assert data["nodes"][0]["source_status"] == "stale" and data["nodes"][0]["status"] == "offline"
     assert any(item["status"] == "feature.created" for item in data["audit"])
     assert "audit-payload" not in json.dumps(data) and "raw-runtime-detail" not in json.dumps(data)
@@ -109,7 +118,32 @@ def main():
     })
     assert updated["members"][0]["member_id"] == peer
     assert expect(get(teams, tokens[peer]), 200)["items"][0]["name"] == "独立测试团队"
-    print("阶段 3 运营通过。已核对项目隔离、审计可见范围、告警脱敏与只读助手。")
+    verify_credential(node, tokens)
+    print("阶段 3 运营通过。已核对项目隔离、审计权限、凭证轮换与撤销、用量汇总和只读助手。")
+
+
+def verify_credential(node, tokens):
+    owner, peer, outsider = tokens.values()
+    old = secrets.token_urlsafe(32)
+    fresh = secrets.token_urlsafe(32)
+    base = f"/api/nodes/{node}"
+    fixture(f"UPDATE execution_node SET device_key_digest = '{sha256(old.encode()).hexdigest()}' WHERE node_id = '{node}';")
+    assert expect(get(base + "/credential", peer), 200)["version"] == 1
+    expect(get(base + "/credential", outsider), 404)
+    expect(get(base + "/runtime", old), 200)
+    rotate = base + "/credential/rotate"
+    result = fixture_post(rotate, owner, "rotate", {"version": 1, "device_token": fresh})
+    assert result == {"node_id": node, "version": 2, "active": True, "status": "offline"}
+    assert fixture_post(rotate, owner, "rotate", {"version": 1, "device_token": fresh}) == result
+    fixture_post(rotate, owner, "stale", {"version": 1, "device_token": secrets.token_urlsafe(32)}, 409)
+    fixture_post(rotate, owner, "reuse", {"version": 2, "device_token": old}, 409)
+    expect(get(base + "/runtime", old), 401)
+    runtime = expect(get(base + "/runtime", fresh), 200)
+    fixture_post(base + "/heartbeat", fresh, "heartbeat", {"version": runtime["version"]})
+    assert expect(get(base + "/credential", owner), 200)["version"] == 2
+    revoked = fixture_post(base + "/credential/revoke", peer, "revoke", {"version": 2})
+    assert revoked == {"node_id": node, "version": 3, "active": False, "status": "offline"}
+    expect(get(base + "/runtime", fresh), 401)
 
 
 def fixture_post(path, token, key, body=None, status=200):

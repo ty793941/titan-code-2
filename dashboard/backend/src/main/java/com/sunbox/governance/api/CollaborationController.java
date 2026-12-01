@@ -54,6 +54,32 @@ public class CollaborationController {
                 () -> collaboration.requireDevice(auth, nodeId), node -> collaboration.heartbeat(node, body));
     }
 
+    @GetMapping("/nodes/{nodeId}/credential")
+    Map<String, Object> nodeCredential(@PathVariable String nodeId,
+            @RequestHeader(value = "Authorization", required = false) String auth) {
+        return collaboration.credential(writes.requireActor(auth), nodeId);
+    }
+
+    @PostMapping("/nodes/{nodeId}/credential/rotate")
+    Map<String, Object> rotateCredential(@PathVariable String nodeId,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @Valid @RequestBody Requests.RotateNodeCredential body) {
+        return writes.apply(auth, key, "node.credential.rotate:" + nodeId, body,
+                actor -> collaboration.changeCredential(actor, nodeId, body.version(), Writes.digest(body.deviceToken())),
+                actor -> collaboration.requireCredentialManager(actor, nodeId));
+    }
+
+    @PostMapping("/nodes/{nodeId}/credential/revoke")
+    Map<String, Object> revokeCredential(@PathVariable String nodeId,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @Valid @RequestBody Requests.Version body) {
+        return writes.apply(auth, key, "node.credential.revoke:" + nodeId, body,
+                actor -> collaboration.changeCredential(actor, nodeId, body.version(), null),
+                actor -> collaboration.requireCredentialManager(actor, nodeId));
+    }
+
     @PostMapping("/projects/{projectId}/agents")
     @ResponseStatus(HttpStatus.CREATED)
     Map<String, Object> registerAgent(@PathVariable String projectId,

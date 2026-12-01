@@ -6,8 +6,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
+import static com.sunbox.governance.repository.Store.number;
 import static com.sunbox.governance.repository.Store.text;
 import static com.sunbox.governance.service.FeatureService.checkVersion;
 import static com.sunbox.governance.service.FeatureService.randomId;
@@ -49,18 +51,83 @@ public class CollaborationService {
 
     public Map<String, Object> registerNode(String actor, Requests.RegisterNode body) {
         requireProjectWrite(actor, body.projectId());
+        String digest = Writes.digest(body.deviceToken());
+        requireUnusedCredential(digest);
         int inserted = store.update("""
                 INSERT INTO execution_node (node_id, project_id, member_id, name, device_key_digest, capabilities,
                     status, last_heartbeat_at)
                 VALUES (?, ?, ?, ?, ?, CAST(? AS jsonb), 'online', now())
                 ON CONFLICT DO NOTHING
                 """, body.nodeId(), body.projectId(), actor, body.name().strip(),
-                Writes.digest(body.deviceToken()), writes.json(body.capabilities()));
+                digest, writes.json(body.capabilities()));
         if (inserted == 0) {
             throw new RuleViolation(409, "node_identity_in_use", "节点身份或设备凭证已登记");
         }
         audit(body.projectId(), actor, body.nodeId(), null, null, null, null, "node.registered");
         return publicNode(node(body.nodeId()));
+    }
+
+    public Map<String, Object> credential(String actor, String nodeId) {
+        return credentialMetadata(requireCredentialManager(actor, nodeId));
+    }
+
+    public Map<String, Object> requireCredentialManager(String actor, String nodeId) {
+        var node = found(store.one("SELECT * FROM execution_node WHERE node_id = ? FOR UPDATE", nodeId),
+                "node_not_found", "未找到执行节点");
+        String role = store.role(text(node, "project_id"), actor);
+        if (role == null) {
+            throw new RuleViolation(404, "node_not_found", "未找到执行节点");
+        }
+        if (!Set.of("project_owner", "admin").contains(role)
+                && (!actor.equals(node.get("member_id")) || "viewer".equals(role))) {
+            throw new RuleViolation(403, "credential_manager_required", "仅节点所属成员和项目管理员可管理设备凭证");
+        }
+        return node;
+    }
+
+    public Map<String, Object> changeCredential(String actor, String nodeId, int version, String digest) {
+        var node = requireCredentialManager(actor, nodeId);
+        if (number(node, "credential_version") != version) {
+            throw new RuleViolation(409, "credential_version_conflict", "设备凭证版本已变化", "version");
+        }
+        String previous = text(node, "device_key_digest");
+        if (digest != null) {
+            requireUnusedCredential(digest);
+        } else if (previous == null) {
+            return credentialMetadata(node);
+        }
+        if (previous != null) {
+            store.execute("INSERT INTO node_retired_credential(token_digest, node_id) VALUES (?, ?)", previous, nodeId);
+        }
+        Map<String, Object> updated;
+        try {
+            updated = store.one("""
+                    UPDATE execution_node SET device_key_digest = ?, credential_version = credential_version + 1,
+                        status = CASE WHEN status = 'disabled' THEN status ELSE 'offline' END,
+                        last_heartbeat_at = NULL, version = version + 1, updated_at = now()
+                    WHERE node_id = ? RETURNING *
+                    """, digest, nodeId);
+        } catch (DuplicateKeyException error) {
+            throw new RuleViolation(409, "node_credential_in_use", "该设备凭证已使用");
+        }
+        audit(text(node, "project_id"), actor, nodeId, null, null, null, null,
+                digest == null ? "node.credential_revoked" : "node.credential_rotated");
+        return credentialMetadata(updated);
+    }
+
+    private void requireUnusedCredential(String digest) {
+        if (store.one("""
+                SELECT 1 FROM execution_node WHERE device_key_digest = ?
+                UNION ALL SELECT 1 FROM node_retired_credential WHERE token_digest = ?
+                LIMIT 1
+                """, digest, digest) != null) {
+            throw new RuleViolation(409, "node_identity_in_use", "该设备凭证已使用");
+        }
+    }
+
+    private Map<String, Object> credentialMetadata(Map<String, Object> node) {
+        return Map.of("node_id", node.get("node_id"), "version", node.get("credential_version"),
+                "active", node.get("device_key_digest") != null, "status", node.get("status"));
     }
 
     public Map<String, Object> requireDevice(String auth, String nodeId) {

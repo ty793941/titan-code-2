@@ -95,6 +95,9 @@ public final class Requests {
     public record Heartbeat(@NotNull @Positive Integer version,
             java.util.Map<String, Object> capabilities) implements Versioned {}
 
+    public record RotateNodeCredential(@NotNull @Positive Integer version,
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{32,128}") String deviceToken) {}
+
     public record HandoffAction(@NotNull @Positive Integer version,
             @Size(max = 64) String assigneeMemberId,
             @NotBlank @Size(max = 1000) String reason) implements Versioned {}

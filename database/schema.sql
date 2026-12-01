@@ -626,4 +626,23 @@ CREATE TABLE IF NOT EXISTS project_team_member (
     FOREIGN KEY (project_id, member_id) REFERENCES project_member(project_id, member_id)
 );
 
+ALTER TABLE execution_node ADD COLUMN IF NOT EXISTS credential_version integer NOT NULL DEFAULT 1
+    CHECK (credential_version > 0);
+
+CREATE TABLE IF NOT EXISTS node_retired_credential (
+    token_digest char(64) PRIMARY KEY CHECK (token_digest ~ '^[a-f0-9]{64}$'),
+    node_id varchar(64) NOT NULL REFERENCES execution_node(node_id),
+    retired_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS agent_execution_usage (
+    execution_id varchar(64) PRIMARY KEY REFERENCES agent_execution(execution_id),
+    provider_id varchar(120) NOT NULL,
+    model_id varchar(200) NOT NULL,
+    input_tokens bigint NOT NULL CHECK (input_tokens BETWEEN 0 AND 1000000000),
+    output_tokens bigint NOT NULL CHECK (output_tokens BETWEEN 0 AND 1000000000),
+    estimated_cost_usd numeric(20, 10) CHECK (estimated_cost_usd >= 0),
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+
 COMMIT;
