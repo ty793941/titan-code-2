@@ -20,7 +20,8 @@
 | `NODE_REPOSITORY` | 对应的本地 Git 仓库绝对路径 |
 | `NODE_WORKTREE_ROOT` | 已授权 Worktree 的父目录 |
 | `NODE_MODEL_PROVIDER`、`NODE_MODEL_ID` | 节点授权的模型服务和型号 |
+| `NODE_MAX_CONCURRENT_TASKS` | 默认 `1`，设为 `2` 可在同一节点同时执行两个独立派发 |
 
 授权目录包含 `<task_id>.json` 和 `<task_id>.txt`。在 JSON 中登记 `base_commit`、`worktree_path`、`branch_name` 和派发指定的 `spec_revision_id`。TXT 保存成员审阅的普通开发或验证任务说明。执行使用已存在的独立 Git Worktree。绑定固定提交的只读验证工作区在 `branch_name` 中填写 `HEAD`。
 
-轮询只处理实施、普通 Bug 修复和验证任务。派发仅传业务标识、版本和 Git 基准，工作区路径、内容和模型由节点配置提供。派发会话使用 OpenCode 的工具权限，仅启用工作区内的文件读取、查询与编辑，Shell、外部目录及其他工具默认禁用。单节点串行领取，与手工 `NODE_TASK_FILE` 模式互斥。
+轮询只处理实施、普通 Bug 修复和验证任务。派发仅传业务标识、版本和 Git 基准，工作区路径、内容和模型由节点配置提供。派发会话使用 OpenCode 的工具权限，仅启用工作区内的文件读取、查询与编辑，Shell、外部目录及其他工具默认禁用。同一节点的并行任务须使用不同的任务 ID、独立且互不包含的 Worktree，以及各自的分支和 OpenCode 会话。两个分离头 Worktree 可以分别验证各自指定的固定提交。轮询模式与手工 `NODE_TASK_FILE` 模式互斥。

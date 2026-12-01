@@ -51,6 +51,7 @@ public class TaskLeaseService {
                     JOIN agent_session s ON s.session_id = e.session_id
                     JOIN agent a ON a.agent_id = e.agent_id
                     WHERE e.execution_id = ? AND e.task_id = ? AND e.node_id = ?
+                      AND s.task_id = e.task_id AND s.node_id = e.node_id AND s.agent_id = e.agent_id
                       AND a.project_id = ? AND a.member_id = ?
                       AND a.status <> 'disabled' AND (
                           a.node_id = e.node_id OR EXISTS (
@@ -132,8 +133,13 @@ public class TaskLeaseService {
                         updated_at = now(), version = version + 1
                     FROM agent_execution e WHERE e.execution_id = ? AND s.session_id = e.session_id
                         AND (s.external_session_id IS NULL OR s.external_session_id = ?)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM agent_session other WHERE other.node_id = e.node_id
+                            AND other.external_session_id = ? AND other.session_id <> s.session_id
+                    )
                     RETURNING s.session_id, s.version, s.status
-                    """, body.externalSessionId(), lease.get("execution_id"), body.externalSessionId());
+                    """, body.externalSessionId(), lease.get("execution_id"), body.externalSessionId(),
+                    body.externalSessionId());
             if (session == null) {
                 throw conflict("session_binding_conflict", "执行已经绑定到另一个 OpenCode 会话");
             }

@@ -33,6 +33,7 @@ public class LocalExecutionNode implements ApplicationRunner {
     private final ObjectMapper json;
     private final WorktreeValidator worktrees = new WorktreeValidator();
     private final java.util.concurrent.ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
+    private DispatchWorkers dispatchWorkers;
 
     public LocalExecutionNode(Environment env, ObjectMapper json) {
         this.env = env;
@@ -63,17 +64,21 @@ public class LocalExecutionNode implements ApplicationRunner {
             }
             var approvals = new NodeDispatchApprovals(Path.of(approvalDir), required("REPOSITORY_ID"),
                     required("MODEL_PROVIDER"), required("MODEL_ID"), json);
+            dispatchWorkers = new DispatchWorkers(env.getProperty("NODE_MAX_CONCURRENT_TASKS"));
             workers.scheduleWithFixedDelay(() -> receiveDispatch(center, runtime, spool, approvals),
                     0, 5, TimeUnit.SECONDS);
         } else if (taskFile != null && !taskFile.isBlank()) {
             var task = json.readTree(Path.of(taskFile).toFile());
-            workers.execute(() -> executeTask(center, runtime, spool, task));
+            workers.execute(() -> executeTask(center, runtime, spool, task, null));
         }
     }
 
     @PreDestroy
     void stop() {
         workers.shutdownNow();
+        if (dispatchWorkers != null) {
+            dispatchWorkers.close();
+        }
     }
 
     private Map<String, Object> capabilities(AgentRuntime runtime) {
@@ -102,23 +107,23 @@ public class LocalExecutionNode implements ApplicationRunner {
     private void receiveDispatch(NodeCenterClient center, AgentRuntime runtime, EventSpool spool,
             NodeDispatchApprovals approvals) {
         try {
-            var health = runtime.health();
-            if (!health.healthy()) {
+            if (!dispatchWorkers.hasCapacity() || !runtime.health().healthy()) {
                 return;
             }
             for (var dispatch : center.dispatches()) {
+                if (!dispatchWorkers.hasCapacity()) {
+                    return;
+                }
                 String dispatchId = field(dispatch, "dispatch_id");
                 try {
                     var task = approvals.resolve(dispatch);
                     if (task.isEmpty()) {
                         continue;
                     }
-                    validateWorktree(binding(task.get()));
-                    if (dispatch.path("acknowledged_at").isNull()) {
-                        center.acknowledgeDispatch(dispatchId, dispatch.path("version").asInt());
-                    }
-                    executeTask(center, runtime, spool, task.get());
-                    return;
+                    var binding = binding(task.get());
+                    Path worktree = validateWorktree(binding);
+                    dispatchWorkers.tryStart(field(task.get(), "task_id"), worktree, binding.branch(),
+                            () -> executeDispatch(center, runtime, spool, dispatch, task.get(), worktree));
                 } catch (IOException | IllegalArgumentException error) {
                     LOGGER.warn("node_dispatch_pending dispatch_id={} error_type={}",
                             dispatchId, error.getClass().getSimpleName());
@@ -126,6 +131,22 @@ public class LocalExecutionNode implements ApplicationRunner {
             }
         } catch (IOException | IllegalArgumentException error) {
             LOGGER.warn("node_dispatch_poll_failed error_type={}", error.getClass().getSimpleName());
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void executeDispatch(NodeCenterClient center, AgentRuntime runtime, EventSpool spool,
+            JsonNode dispatch, JsonNode task, Path worktree) {
+        String dispatchId = field(dispatch, "dispatch_id");
+        try {
+            if (dispatch.path("acknowledged_at").isNull()) {
+                center.acknowledgeDispatch(dispatchId, dispatch.path("version").asInt());
+            }
+            executeTask(center, runtime, spool, task, worktree);
+        } catch (IOException error) {
+            LOGGER.warn("node_dispatch_pending dispatch_id={} error_type={}",
+                    dispatchId, error.getClass().getSimpleName());
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
         }
@@ -145,7 +166,8 @@ public class LocalExecutionNode implements ApplicationRunner {
         return worktree;
     }
 
-    private void executeTask(NodeCenterClient center, AgentRuntime runtime, EventSpool spool, JsonNode task) {
+    private void executeTask(NodeCenterClient center, AgentRuntime runtime, EventSpool spool, JsonNode task,
+            Path reservedWorktree) {
         String taskId = field(task, "task_id");
         String executionId = field(task, "execution_id");
         int version = task.path("task_version").asInt();
@@ -153,9 +175,14 @@ public class LocalExecutionNode implements ApplicationRunner {
         try {
             var binding = binding(task);
             Path worktree = validateWorktree(binding);
+            if (reservedWorktree != null && !reservedWorktree.equals(worktree)) {
+                throw new IllegalArgumentException("任务工作区与节点预留目录不一致");
+            }
             String prompt = Files.readString(Path.of(field(task, "prompt_file")));
             while (!Thread.currentThread().isInterrupted()) {
-                worktrees.validate(binding);
+                if (!worktree.equals(validateWorktree(binding))) {
+                    throw new IllegalArgumentException("任务工作区在领取前发生变化");
+                }
                 var claim = new HashMap<String, Object>(Map.of("execution_id", executionId, "task_version", version,
                         "worktree_path", worktree.toString(), "branch_name", binding.branch(),
                         "base_commit", binding.baseCommit()));
