@@ -1,5 +1,7 @@
 # 第一阶段技术验证任务
 
+本任务清单覆盖全局需求 GFR-005、GFR-008、GFR-011、GFR-012、GFR-013。
+
 ## 准备
 
 - [x] T001 整理项目章程、首批规格和阶段依赖到 `.specify/memory/constitution.md` 与 `specs/001-opencode-poc/plan.md`。

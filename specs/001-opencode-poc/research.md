@@ -12,7 +12,7 @@
 | 本地服务与认证 | `GET /global/health`、`GET /session` | 版本为 1.19.6，健康状态为 true。未授权查询返回 401。 |
 | 会话创建和查询 | `POST /session`、`GET /session/{id}` | 两个临时 Git 仓库均创建成功。服务退出后使用原数据目录重新启动，可按原 ID 查询。 |
 | 工作区边界 | 带不同 `directory` 的列表与按 ID 查询 | 列表按工作区区分，另一工作区按原 ID 查询返回 200。生产节点须显式验证会话归属，并按授权边界隔离进程和数据目录。 |
-| 异步提交、事件与状态 | `POST /session/{id}/prompt_async`、`GET /event`、`GET /session/status` | 记录到 `message.updated`、`message.part.updated`、`session.diff` 和 `session.status`。两次官方免费模型测试均遇到 `free_tier_limit`，备选本地模型下载未完成。完整模型回复待验收。 |
+| 异步提交、事件与状态 | `POST /session/{id}/prompt_async`、`GET /event`、`GET /session/status` | 记录到 `message.updated`、`message.part.updated`、`session.diff` 和 `session.status`。两次官方免费模型测试均遇到 `free_tier_limit`。本地 CPU 模型服务已完成真实请求，收到真实完成前错误或超时事件，精确回复证据仍待补齐。 |
 | 中断 | `POST /session/{id}/abort` | 收到 busy 后中断返回 true。历史消息记录 `MessageAbortedError`。 |
 | 重连 | `GET /event`、`GET /session/{id}/message` | 重连首帧为 `server.connected`，可以回查持久化消息。观测帧没有 SSE event ID。遗漏事件完整补偿仍需验证。 |
 | 工具权限、并发、桌面接管 | 待测 | 验证程序写入默认拒绝工具的临时配置。拒绝行为、并发和桌面会话边界待单独复验。 |

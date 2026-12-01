@@ -1,5 +1,7 @@
 # 第一阶段 · Java 后端基线
 
+**全局需求** GFR-001、GFR-024、GFR-032
+
 后端技术栈经项目负责人确认采用 Java 21、Spring Boot 和 Maven。使用本机 Docker Compose 运行中心 API 和 PostgreSQL，为后续真实服务器上的容器部署保留一致的构建入口。
 
 - US1 · 使用 Java 21 构建和启动中心 API，存活与就绪检查覆盖数据库连接。
