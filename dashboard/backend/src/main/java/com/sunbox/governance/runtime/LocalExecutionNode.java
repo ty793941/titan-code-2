@@ -9,6 +9,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.validation.Validator;
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -270,7 +271,21 @@ public class LocalExecutionNode implements ApplicationRunner {
             Instant deadline = Instant.now().plus(Duration.ofMinutes(5));
             Instant renewAt = Instant.now().plusSeconds(25);
             while (true) {
-                messages = runtime.messages(session);
+                if (Instant.now().isAfter(renewAt)) {
+                    var renewed = center.leaseAction(taskId, lease, "renew", "renew-" + version,
+                            Map.of("version", version));
+                    version = renewed.path("version").asInt();
+                    renewAt = Instant.now().plusSeconds(25);
+                }
+                try {
+                    messages = runtime.messages(session);
+                } catch (HttpTimeoutException error) {
+                    if (Instant.now().isAfter(deadline)) {
+                        throw error;
+                    }
+                    // 查询超时后继续追踪同一会话，避免中断正在运行的工具调用。
+                    continue;
+                }
                 reply = completedReply(messages, messageId);
                 if (reply != null) {
                     var error = reply.path("info").path("error");
@@ -288,12 +303,6 @@ public class LocalExecutionNode implements ApplicationRunner {
                     status = "failed";
                     reason = "runtime_timeout";
                     break;
-                }
-                if (Instant.now().isAfter(renewAt)) {
-                    var renewed = center.leaseAction(taskId, lease, "renew", "renew-" + version,
-                            Map.of("version", version));
-                    version = renewed.path("version").asInt();
-                    renewAt = Instant.now().plusSeconds(25);
                 }
                 if (read == null) {
                     Thread.sleep(2_000);

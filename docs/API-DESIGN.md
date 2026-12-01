@@ -178,3 +178,13 @@ HTTP 200 返回结束后的原租约字段以及 `bug_id`。执行状态、业�
 | `GET /api/projects/{projectId}/assistant` | 必填 `question`，1 至 240 字符 | `intent`、`answer`、证据列表 `items`、数据时间和来源 |
 
 运营列表默认 20 条、最多 100 条。搜索最长 160 字符。项目外访问收到 404，助手不支持的查询收到 422 `unsupported_question`。
+
+| 方法与路径 | 参数及权限 | 结果 |
+| --- | --- | --- |
+| `POST /api/deliveries/{id}/ci-report` | 正整数 `version`、`total`，非负 `failures`，最长 80 字符 `run_id` 和 Base64 Ed25519 `signature`。负责人或项目管理员登记 | 候选不符或验签失败返回 422。最新有效报告全部通过才满足门禁 |
+| `POST /api/deliveries/{id}/review-issues` | `version`、`execution_id`、`title`、`detail`、`severity`。独立审查成员登记，严重性为 `major` 或 `minor` | 追加候选中的发现，问题未关闭时阻断交付 |
+| `POST /api/deliveries/{id}/review-issues/{issueId}/resolve` | `version`、`execution_id`、`resolution`。原审查成员以问题登记后的复审执行提交 | 更新问题和审计，旧执行返回 409 |
+| `GET /api/projects/{projectId}/teams` | 项目成员 | 返回团队 `items`、具名 `members` 和 `allowed_actions` |
+| `POST /api/projects/{projectId}/teams[/{teamId}]` | 项目负责人或管理员。创建必填 `name`，更新另传 `version` 和项目内的 `member_ids` | 创建 201，更新 200。名称最长 120 字符，最多登记 100 名成员 |
+| `GET /api/nodes/{nodeId}/credential` | 所属成员或项目负责人、管理员 | 返回 `node_id`、独立凭证 `version`、`active`、`status` |
+| `POST /api/nodes/{nodeId}/credential/{rotate,revoke}` | 同上。提交独立凭证 `version`，轮换另传 `device_token` | 原凭证立即失效，返回公开状态和新版本。旧版本或复用旧凭证返回 409 |

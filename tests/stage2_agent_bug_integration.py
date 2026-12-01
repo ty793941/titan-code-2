@@ -258,29 +258,37 @@ def verify_live(scenario, poc, port, password, approvals):
     print("真实模型闭环通过：100 元建单，95 元复测打回，90 元复测通过并关闭", flush=True)
 
 
-def run_live(scenario, jar, roles=("tester", "developer"), verify=verify_live):
+def run_live(scenario, jar, roles=("tester", "developer"), verify=verify_live, separate_engines=False):
     poc = engine_module()
     model = os.environ["STAGE2_MODEL_ID"]
     model_port = int(os.environ["STAGE2_EDIT_MODEL_PORT"])
     binary = Path(os.environ["STAGE2_OPENCODE_BIN"]).resolve()
     password = secrets.token_urlsafe(32)
-    root = scenario.root / "engine"
-    config_dir = root / "config/opencode"
-    config_dir.mkdir(parents=True)
     config = poc.workspace_config(model_port, f"ollama/{model}")
     config["provider"]["ollama"]["models"][model].update({
         "tool_call": True, "limit": {"context": 8192, "output": 512},
     })
     config["permission"].update({"read": "allow", "edit": "allow"})
     config["agent"]["build"]["prompt"] = "Use the requested tools. Reply in JSON using the requested fields."
-    (config_dir / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        port = listener.getsockname()[1]
-    processes = []
-    with ExitStack() as stack:
+    def start_engine(stack, name):
+        root = scenario.root / name
+        config_dir = root / "config/opencode"
+        config_dir.mkdir(parents=True)
+        (config_dir / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
         process = stack.enter_context(poc.server(binary, root, scenario.work, port, password))
         poc.wait_for_health(poc.Client(port, scenario.work, password), process)
+        return port
+
+    processes = []
+    with ExitStack() as stack:
+        if separate_engines:
+            ports = {role: start_engine(stack, "engine-" + role) for role in roles}
+        else:
+            port = start_engine(stack, "engine")
+            ports = dict.fromkeys(roles, port)
         approvals = {}
         try:
             for role in roles:
@@ -288,7 +296,7 @@ def run_live(scenario, jar, roles=("tester", "developer"), verify=verify_live):
                 approvals[role].mkdir()
                 env = dict(os.environ, GOVERNANCE_NODE_ENABLED="true",
                            NODE_ID=scenario.nodes[role], NODE_DEVICE_TOKEN=scenario.devices[role],
-                           NODE_CENTER_URL=fixture.API_URL, NODE_OPENCODE_URL=f"http://127.0.0.1:{port}",
+                           NODE_CENTER_URL=fixture.API_URL, NODE_OPENCODE_URL=f"http://127.0.0.1:{ports[role]}",
                            NODE_OPENCODE_PASSWORD=password, NODE_REPOSITORY=str(scenario.work),
                            NODE_REPOSITORY_ID=scenario.repo, NODE_WORKTREE_ROOT=str(scenario.root),
                            NODE_SPOOL_FILE=str(scenario.root / f"{role}.jsonl"),
@@ -299,7 +307,7 @@ def run_live(scenario, jar, roles=("tester", "developer"), verify=verify_live):
                                          "--spring.main.web-application-type=none"], env=env, stdout=log,
                                         stderr=subprocess.STDOUT)
                 processes.append(node)
-            verify(scenario, poc, port, password, approvals)
+            verify(scenario, poc, ports if separate_engines else port, password, approvals)
         except Exception:
             for role in approvals:
                 for line in (scenario.root / f"{role}.log").read_text(encoding="utf-8").splitlines():

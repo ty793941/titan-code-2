@@ -157,7 +157,7 @@ class DeliveryScenario(Scenario):
             session = next(item for item in sessions if item["session_id"] == run["session_id"])
             external = session["external_session_id"]
             assert external.startswith("ses_")
-            replies = self.client(checkout).get_json(f"/session/{external}/message")
+            replies = self.client(role, checkout).get_json(f"/session/{external}/message")
             parts = [part for message in replies if message["info"]["role"] == "assistant"
                      for part in message["parts"]]
             observed = (checkout / "discount.txt").read_text(encoding="utf-8").strip()
@@ -291,11 +291,11 @@ def main():
         scenario = DeliveryScenario(Path(directory).resolve())
         scenario.setup_delivery()
         if os.environ.get("STAGE2_NODE_JAR"):
-            def verify_node(current, poc, port, password, approvals):
-                current.client = lambda checkout: poc.Client(port, checkout, password)
+            def verify_node(current, poc, ports, password, approvals):
+                current.client = lambda role, checkout: poc.Client(ports[role], checkout, password)
                 verify(current, approvals)
             run_live(scenario, os.environ["STAGE2_NODE_JAR"], roles=("tester", "reviewer"),
-                     verify=verify_node)
+                     verify=verify_node, separate_engines=True)
         else:
             verify(scenario)
 

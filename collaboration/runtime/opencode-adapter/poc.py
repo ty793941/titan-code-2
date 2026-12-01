@@ -126,6 +126,8 @@ def server(binary, root, workspace, port, password):
         "OPENCODE_SERVER_USERNAME": USER,
         "OPENCODE_SERVER_PASSWORD": password,
         "OPENCODE_DISABLE_AUTOUPDATE": "true",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS": "true",
+        "OPENCODE_DISABLE_MODELS_FETCH": "true",
     })
     with (root / "server.log").open("ab") as log:
         process = subprocess.Popen(

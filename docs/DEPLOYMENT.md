@@ -96,3 +96,7 @@ bash scripts/stage3-db.sh upgrade titan-stage3-delivery dashboard/deployment/.en
 ```
 
 备份目标须为新文件，恢复目标须为独立项目及空数据库。升级先备份，然后重复运行迁移并检查 Compose 服务。
+
+CI 运行器在独立检出的候选上运行测试，将仓库 ID、候选完整哈希、运行 ID、总数及失败数逐行编码。消息首行为 `titan-ci-v1`，各行以 LF 结尾，编码为 UTF-8。仓库配置 `repository.ci_public_key` 使用 Base64 的 Ed25519 X.509 公钥 DER。信任的运行器保存私钥，对结果签名，业务调用使用 `/ci-report` 接口。测试运行器需要支持 Ed25519 的 OpenSSL。
+
+轮换节点设备凭证后，将新凭证注入该节点的 `NODE_DEVICE_TOKEN` 并重启节点。运营页从实际 OpenCode 返回的结构化 Token 用量生成统计，费用只汇总具有定价估算的运行。
