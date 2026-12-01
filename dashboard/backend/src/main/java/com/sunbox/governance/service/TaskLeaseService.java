@@ -328,7 +328,7 @@ public class TaskLeaseService {
     }
 
     private void verifyBaseline(Map<String, Object> task, String revision) {
-        if (Set.of("implementation", "bug_fix").contains(text(task, "task_type"))
+        if (Set.of("implementation", "bug_fix", "review").contains(text(task, "task_type"))
                 && (revision == null || !revision.equals(task.get("current_spec_revision_id"))
                     || !revision.equals(task.get("spec_revision_id")) || !"approved".equals(task.get("revision_status")))) {
             throw conflict("approved_baseline_required", "任务需要当前批准的规范修订");

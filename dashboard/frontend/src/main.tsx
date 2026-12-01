@@ -5,6 +5,8 @@ import { api } from './api'
 import type { Feed, Report, Row, Scope } from './api'
 import { StageOne } from './StageOne'
 import type { StageOneView } from './StageOne'
+import { StageThreeDelivery } from './StageThreeDelivery'
+import { StageThreeOperations } from './StageThreeOperations'
 import './style.css'
 
 const views = {
@@ -53,7 +55,7 @@ function Fields({ record }: { record: Row }) {
   </div>)}</dl>
 }
 
-function Records({ view, scope }: { view: View; scope: Scope }) {
+function Records({ view, scope, initialRecord }: { view: View; scope: Scope; initialRecord?: Row }) {
   const [feed, setFeed] = useState<Feed>()
   const [detail, setDetail] = useState<Detail>()
   const [activeId, setActiveId] = useState('')
@@ -76,6 +78,10 @@ function Records({ view, scope }: { view: View; scope: Scope }) {
       detailRequest.current?.abort()
     }
   }, [scope, view, refresh])
+
+  useEffect(() => {
+    if (initialRecord) void select(initialRecord)
+  }, [initialRecord])
 
   async function select(record: Row) {
     detailRequest.current?.abort()
@@ -214,13 +220,31 @@ function SpecAnalysis({ scope, initialRevision = '' }: { scope: Scope; initialRe
 function App() {
   const [scope, setScope] = useState<Scope>()
   const [scopeVersion, setScopeVersion] = useState(0)
-  const [active, setActive] = useState<View | 'spec' | StageOneView>('dashboard')
+  const [active, setActive] = useState<View | 'spec' | 'delivery' | 'operations' | StageOneView>('dashboard')
   const [stageOne, setStageOne] = useState<{ view: StageOneView; filter?: string; id?: string; feature?: string }>({ view: 'dashboard' })
   const [specSelection, setSpecSelection] = useState<{ feature: string; revision: string }>()
+  const [deliverySelection, setDeliverySelection] = useState<{ feature: string; id?: string }>()
+  const [recordSelection, setRecordSelection] = useState<Row>()
 
   function openStageOne(destination: typeof stageOne) {
     setStageOne(destination)
     setActive(destination.view)
+  }
+
+  function openDelivery(feature: string, id?: string) {
+    setDeliverySelection({ feature, id })
+    setActive('delivery')
+  }
+
+  function openOperation(record: Row) {
+    const id = String(record.id)
+    if (record.type === 'feature') openStageOne({ view: 'features', id })
+    if (record.type === 'task') openStageOne({ view: 'tasks', id })
+    if (record.type === 'bug') {
+      setRecordSelection({ bug_id: id })
+      setActive('issues')
+    }
+    if (record.type === 'delivery' && typeof record.feature_id === 'string') openDelivery(record.feature_id, id)
   }
 
   function apply(event: FormEvent<HTMLFormElement>) {
@@ -234,6 +258,8 @@ function App() {
     setScopeVersion(version => version + 1)
     openStageOne({ view: 'dashboard' })
     setSpecSelection(undefined)
+    setDeliverySelection(undefined)
+    setRecordSelection(undefined)
   }
 
   return <main>
@@ -248,17 +274,24 @@ function App() {
       {([['dashboard', '工作台'], ['features', 'Feature'], ['tasks', '任务']] as const).map(([view, label]) =>
         <button key={view} aria-current={active === view} onClick={() => openStageOne({ view })}>{label}</button>)}
       {Object.entries(views).map(([view, { label }]) => <button key={view} aria-current={active === view}
-        onClick={() => setActive(view as View)}>{label}</button>)}
+        onClick={() => { setRecordSelection(undefined); setActive(view as View) }}>{label}</button>)}
       <button aria-current={active === 'spec'} onClick={() => { setSpecSelection(undefined); setActive('spec') }}>规范一致性</button>
+      <button aria-current={active === 'delivery'} onClick={() => openDelivery(scope?.feature ?? '')}>质量与交付</button>
+      <button aria-current={active === 'operations'} onClick={() => setActive('operations')}>项目运营</button>
     </nav>
     {!scope?.project || !scope.token ? <p className="muted">输入项目 ID 和成员令牌以读取授权记录。</p> :
       active === 'spec' ? <SpecAnalysis key={`${scopeVersion}-${specSelection?.revision ?? ''}`}
         scope={specSelection ? { ...scope, feature: specSelection.feature } : scope}
         initialRevision={specSelection?.revision} /> :
+        active === 'delivery' ? <StageThreeDelivery
+          key={`${scopeVersion}-${deliverySelection?.feature ?? ''}-${deliverySelection?.id ?? ''}`}
+          scope={{ ...scope, feature: deliverySelection?.feature ?? scope.feature }} initialId={deliverySelection?.id} /> :
+        active === 'operations' ? <StageThreeOperations key={scopeVersion} scope={scope} open={openOperation} /> :
         active === 'dashboard' || active === 'features' || active === 'tasks'
           ? <StageOne key={scopeVersion} scope={scope} destination={stageOne} open={openStageOne}
-              openSpec={(feature, revision) => { setSpecSelection({ feature, revision }); setActive('spec') }} />
-          : <Records key={`${scopeVersion}-${active}`} view={active} scope={scope} />}
+              openSpec={(feature, revision) => { setSpecSelection({ feature, revision }); setActive('spec') }}
+              openDelivery={openDelivery} />
+          : <Records key={`${scopeVersion}-${active}`} view={active} scope={scope} initialRecord={recordSelection} />}
   </main>
 }
 

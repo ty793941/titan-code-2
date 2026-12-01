@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +43,32 @@ public class Mirror {
                 || git(mirror, "diff-tree", "--no-commit-id", "--name-only", "-r", base, sha).isBlank()) {
             throw new RuleViolation(422, "invalid_fix_commit", "需要当前执行发布的独立修复提交", "commit_sha");
         }
+    }
+
+    public String branchTip(Path repository, String branch) {
+        String ref = "refs/heads/" + branch;
+        if (gitBytes(repository, 1024, "check-ref-format", ref) == null) {
+            throw new RuleViolation(422, "invalid_delivery_branch", "交付目标分支配置无效");
+        }
+        String tip = git(repository, "rev-parse", "--verify", ref).strip();
+        if (!tip.matches("[0-9a-f]{40}|[0-9a-f]{64}")) {
+            throw new RuleViolation(422, "delivery_branch_missing", "镜像中找不到交付目标分支");
+        }
+        return tip;
+    }
+
+    public boolean contains(Path repository, String ancestor, String candidate) {
+        if (ancestor == null || !ancestor.matches("[0-9a-f]{40}|[0-9a-f]{64}")) {
+            return false;
+        }
+        return gitBytes(repository, 1024, "merge-base", "--is-ancestor", ancestor, candidate) != null;
+    }
+
+    public Map<String, Object> describe(Path repository, String sha) {
+        return Map.of("sha", sha, "subject", git(repository, "show", "-s", "--format=%s", sha).strip(),
+                "authored_at", git(repository, "show", "-s", "--format=%aI", sha).strip(),
+                "files", git(repository, "diff-tree", "--root", "-m", "--no-commit-id", "--name-only", "-r", sha)
+                        .lines().filter(path -> !path.isBlank()).distinct().limit(100).toList());
     }
 
     public void requireFile(Path mirror, String sha, String relativePath, String field) {

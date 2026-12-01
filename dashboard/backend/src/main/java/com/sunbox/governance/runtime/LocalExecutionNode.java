@@ -133,7 +133,7 @@ public class LocalExecutionNode implements ApplicationRunner {
                     }
                     var binding = binding(task.get());
                     Path worktree = validateWorktree(binding);
-                    AgentRuntime assignedRuntime = "testing".equals(field(task.get(), "task_type"))
+                    AgentRuntime assignedRuntime = java.util.Set.of("testing", "review").contains(field(task.get(), "task_type"))
                             ? testingRuntime : runtime;
                     dispatchWorkers.tryStart(field(task.get(), "task_id"), worktree, binding.branch(),
                             () -> executeDispatch(center, assignedRuntime, spool, dispatch, task.get(), worktree));

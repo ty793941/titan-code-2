@@ -55,3 +55,33 @@ select { min-height: 40px; }
 textarea { resize: vertical; }
 select:focus-visible, textarea:focus-visible { outline: 2px solid #8ed9c3; outline-offset: 2px; }
 .pager { justify-content: flex-end; align-items: center; margin-top: 12px; }
+
+.stage3 h3 { font-size: 1.02rem; }
+.stage3-candidate { margin-top: 20px; }
+.stage3-text dd { white-space: pre-wrap; }
+.stage3-gates { margin: 24px 0; padding: 18px; border: 1px solid #334053; border-radius: 6px; }
+.stage3-gates ul { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.stage3-gates li { display: grid; grid-template-columns: 3em 1fr; gap: 12px; margin: 0; font-size: .92rem; }
+.stage3-gates li strong { display: block; margin-bottom: 2px; }
+.stage3-gates li div div { color: #bcc8d9; }
+.stage3-good, .stage3-blocked { font-size: .85rem; font-weight: 750; }
+.stage3-good { color: #9ae5cf; }
+.stage3-blocked { color: #ffc6cf; }
+.stage3-evidence-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
+.stage3-evidence-grid > section, .stage3-history, .stage3-query-result {
+  min-width: 0; padding: 18px; border: 1px solid #334053; border-radius: 6px;
+}
+.stage3-evidence-grid details { padding: 10px 0; border-bottom: 1px solid #334053; }
+.stage3-evidence-grid summary { cursor: pointer; line-height: 1.5; }
+.stage3-evidence-grid summary small { display: block; padding-left: 14px; }
+.stage3-evidence-grid details dl { padding-left: 14px; }
+.stage3-files { overflow-wrap: anywhere; }
+.stage3-history, .stage3-query-result { margin-top: 18px; }
+.stage3-history ol { padding-left: 18px; overflow-wrap: anywhere; }
+.stage3-queries form label { min-width: 120px; flex: 1; }
+.operations-table { min-width: 360px; font-size: .85rem; }
+.operations-table td, .operations-table th { padding-inline: 8px; }
+.operations-table td:first-child { min-width: 110px; max-width: 210px; overflow-wrap: anywhere; }
+@media (max-width: 760px) { .stage3-evidence-grid { grid-template-columns: 1fr; } }
+.stage3-checkbox { display: flex; align-items: center; gap: 5px; }
+.stage3-checkbox input { min-height: 0; }

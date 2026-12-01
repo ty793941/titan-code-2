@@ -82,7 +82,7 @@ public class NodeDispatchService {
                     AND (a.node_id = n.node_id OR EXISTS (
                         SELECT 1 FROM agent_node_authorization x WHERE x.agent_id = a.agent_id AND x.node_id = n.node_id
                     ))
-                    AND (t.task_type = 'testing' OR (t.task_type IN ('implementation', 'bug_fix')
+                    AND (t.task_type = 'testing' OR (t.task_type IN ('implementation', 'bug_fix', 'review')
                         AND t.spec_revision_id = f.current_spec_revision_id AND r.status = 'approved'))
                 FOR UPDATE OF e
                 """, taskId, body.executionId());

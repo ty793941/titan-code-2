@@ -258,7 +258,7 @@ def verify_live(scenario, poc, port, password, approvals):
     print("真实模型闭环通过：100 元建单，95 元复测打回，90 元复测通过并关闭", flush=True)
 
 
-def run_live(scenario, jar):
+def run_live(scenario, jar, roles=("tester", "developer"), verify=verify_live):
     poc = engine_module()
     model = os.environ["STAGE2_MODEL_ID"]
     model_port = int(os.environ["STAGE2_EDIT_MODEL_PORT"])
@@ -283,7 +283,7 @@ def run_live(scenario, jar):
         poc.wait_for_health(poc.Client(port, scenario.work, password), process)
         approvals = {}
         try:
-            for role in ("tester", "developer"):
+            for role in roles:
                 approvals[role] = scenario.root / (role + "-approvals")
                 approvals[role].mkdir()
                 env = dict(os.environ, GOVERNANCE_NODE_ENABLED="true",
@@ -299,7 +299,7 @@ def run_live(scenario, jar):
                                          "--spring.main.web-application-type=none"], env=env, stdout=log,
                                         stderr=subprocess.STDOUT)
                 processes.append(node)
-            verify_live(scenario, poc, port, password, approvals)
+            verify(scenario, poc, port, password, approvals)
         except Exception:
             for role in approvals:
                 for line in (scenario.root / f"{role}.log").read_text(encoding="utf-8").splitlines():

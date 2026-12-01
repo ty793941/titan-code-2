@@ -32,7 +32,7 @@ final class NodeDispatchApprovals {
             throw new IllegalArgumentException("派发任务编号无效");
         }
         if (!repositoryId.equals(dispatch.path("repository_id").asText())
-                || !Set.of("implementation", "bug_fix", "testing").contains(dispatch.path("task_type").asText())) {
+                || !Set.of("implementation", "bug_fix", "testing", "review").contains(dispatch.path("task_type").asText())) {
             return Optional.empty();
         }
         Path approvalFile = directory.resolve(taskId + ".json");
@@ -57,6 +57,9 @@ final class NodeDispatchApprovals {
         }
         String bugAction = approval.path("bug_action").asText("");
         String taskType = dispatch.path("task_type").asText();
+        if ("review".equals(taskType) && !"HEAD".equals(branch)) {
+            throw new IllegalArgumentException("审查任务需要分离头 Worktree");
+        }
         if (!bugAction.isEmpty() && !switch (bugAction) {
             case "report", "retest" -> "testing".equals(taskType) && "HEAD".equals(branch);
             case "fix" -> "bug_fix".equals(taskType) && !"HEAD".equals(branch);

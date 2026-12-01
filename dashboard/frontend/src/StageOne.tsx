@@ -42,7 +42,7 @@ type Dashboard = {
 }
 type Page = Feed & { next_cursor: string | null }
 
-function useRead<T>(path: string, token: string, refresh = 0): { data?: T; error?: string } {
+export function useRead<T>(path: string, token: string, refresh = 0, keepPrevious = false): { data?: T; error?: string; refreshing?: boolean } {
   const [result, setResult] = useState<{ path: string; refresh: number; data?: T; error?: string }>()
   useEffect(() => {
     if (!path) return
@@ -52,10 +52,12 @@ function useRead<T>(path: string, token: string, refresh = 0): { data?: T; error
       .catch((error: Error) => { if (!controller.signal.aborted) setResult({ path, refresh, error: error.message }) })
     return () => controller.abort()
   }, [path, token, refresh])
-  return result?.path === path && result.refresh === refresh ? result : {}
+  if (result?.path === path && result.refresh === refresh) return result
+  return keepPrevious && result?.path === path && result.data !== undefined
+    ? { data: result.data, refreshing: true } : {}
 }
 
-function sourceText(status: Feed['source_status']) {
+export function sourceText(status: Feed['source_status']) {
   return { live: '实时', cached: '缓存', stale: '已过期' }[status]
 }
 
@@ -68,7 +70,7 @@ function dataLabel(key: string, value: unknown) {
   return key === 'status' || key === 'priority' ? names[String(value)] ?? stringValue(value) : stringValue(value)
 }
 
-function Feedback({ error }: { error?: string }) {
+export function Feedback({ error }: { error?: string }) {
   return error ? <p className="error" role="alert">{error}</p> : <p role="status">正在加载…</p>
 }
 
@@ -90,7 +92,7 @@ function DialogField({ field }: { field: Field }) {
   </label>
 }
 
-function ActionForm({ action, token, close, done }: {
+export function ActionForm({ action, token, close, done }: {
   action: Action; token: string; close: () => void; done: (record: Row) => void
 }) {
   const request = useRef<AbortController | null>(null)
@@ -166,9 +168,10 @@ function Workbench({ dashboard, open }: { dashboard: Dashboard; open: (destinati
   </section>
 }
 
-function Entries({ scope, destination, dashboard, open, openSpec, refresh, changed }: {
+function Entries({ scope, destination, dashboard, open, openSpec, openDelivery, refresh, changed }: {
   scope: Scope; destination: Destination; dashboard: Dashboard; open: (destination: Destination) => void
-  openSpec: (feature: string, revision: string) => void; refresh: number; changed: () => void
+  openSpec: (feature: string, revision: string) => void; openDelivery: (feature: string) => void
+  refresh: number; changed: () => void
 }) {
   const { view, filter = '', id = '', feature = '' } = destination
   const [cursorHistory, setCursorHistory] = useState<string[]>([])
@@ -260,6 +263,7 @@ function Entries({ scope, destination, dashboard, open, openSpec, refresh, chang
           <li key={String(item.result_version)}><Summary record={item} /></li>)}</ul></>}
         <div className="stage-actions">
           {features && <button onClick={() => open({ view: 'tasks', feature: id })}>查看关联任务</button>}
+          {features && <button onClick={() => openDelivery(id)}>查看交付与门禁</button>}
           {features && !!revision.revision_id && <button
             onClick={() => openSpec(id, String(revision.revision_id))}>查看规范一致性</button>}
           {!features && !!record.feature_id && <button
@@ -274,9 +278,10 @@ function Entries({ scope, destination, dashboard, open, openSpec, refresh, chang
   </section>
 }
 
-export function StageOne({ scope, destination, open, openSpec }: {
+export function StageOne({ scope, destination, open, openSpec, openDelivery }: {
   scope: Scope; destination: Destination; open: (destination: Destination) => void
   openSpec: (feature: string, revision: string) => void
+  openDelivery: (feature: string) => void
 }) {
   const [refresh, setRefresh] = useState(0)
   const params = new URLSearchParams({ project_id: scope.project })
@@ -285,6 +290,6 @@ export function StageOne({ scope, destination, open, openSpec }: {
   if (!dashboard.data) return <section className="panel"><Feedback error={dashboard.error} /></section>
   if (destination.view === 'dashboard') return <Workbench dashboard={dashboard.data} open={open} />
   return <Entries key={`${destination.view}:${destination.filter ?? ''}:${destination.feature ?? ''}`}
-    scope={scope} destination={destination} dashboard={dashboard.data} open={open} openSpec={openSpec}
+    scope={scope} destination={destination} dashboard={dashboard.data} open={open} openSpec={openSpec} openDelivery={openDelivery}
     refresh={refresh} changed={() => setRefresh(value => value + 1)} />
 }

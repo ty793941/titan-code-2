@@ -46,3 +46,16 @@ Bug 绑定 Feature 和原测试 Agent。IssueIteration 按 Bug 及轮次编号�
 节点发起业务动作复用现有列。建单证据填入 `bug_evidence.execution_id`。`collaboration_audit_event` 保存动作关联的 `node_id`、`agent_id`、`session_id` 和 `execution_id`。租约结束、证据和状态更新与 `node_request_idempotency` 的响应记录同事务提交。
 
 迁移顺序为 `schema.sql`、`runtime-node.sql`、`runtime-dispatch.sql`、`init-data.sql`。服务依赖迁移容器成功退出后再启动。
+
+## 阶段 3 交付与运营
+
+| 实体 | 关键关系与约束 |
+| --- | --- |
+| `repository.default_branch` | 目标分支，历史数据默认为 `main` |
+| `delivery_candidate` | 关联 Feature、仓库与批准修订。保存基点、候选提交、目标分支、发布材料、状态、版本和具名审批人 |
+| `delivery_quality` | 关联候选、节点执行、Worktree 和具名成员。每个候选内同一执行只能登记一次 |
+| `delivery_risk` | 关联候选和可选 Bug。保存申请人、独立审批人、原因与状态。同一候选同一 Bug 只登记一条风险 |
+| `delivery_audit_event` | 追加记录交付动作、操作者、时间及证据引用 |
+| `project_notification_read` | 项目、成员和通知三列组成主键，记录读取时间 |
+
+审计触发器拒绝对 Feature、Task、协作、交付和执行事件执行更新、删除和清空。恢复到新数据库时从备份中恢复这些触发器。

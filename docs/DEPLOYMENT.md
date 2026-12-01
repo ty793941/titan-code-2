@@ -65,3 +65,34 @@ python3 tests/stage2_agent_bug_integration.py
 ```
 
 模型端口指向支持工具调用的本地兼容服务。只验证设备接口时，使用相同中心和数据库配置运行该脚本，省略 `STAGE2_NODE_JAR` 及模型参数。
+
+## 阶段 3 部署与复验
+
+沿用现有 Compose 文件。下列命令使用独立项目及回环端口。
+
+```sh
+export API_PORT=18580 FRONTEND_PORT=18581
+docker compose --env-file dashboard/deployment/.env.local -p titan-stage3-delivery \
+  -f dashboard/deployment/docker-compose.yml \
+  -f dashboard/deployment/docker-compose.frontend.yml up -d --build --wait
+
+STAGE2_TEST_API_URL=http://127.0.0.1:18580 \
+STAGE2_TEST_DB_CONTAINER=titan-stage3-delivery-db-1 \
+python3 tests/stage3_delivery_integration.py
+
+STAGE3_TEST_API_URL=http://127.0.0.1:18580 \
+STAGE3_TEST_DB_CONTAINER=titan-stage3-delivery-db-1 \
+python3 tests/stage3_operations_integration.py
+```
+
+在交付测试命令中追加前一节的节点 JAR、OpenCode 和模型配置即可验证真实节点。与阶段 2 一样，准备本地模型服务和真实 Git 工作区。独立审查任务在批准文件的 `branch_name` 使用 `HEAD`。
+
+授权维护人根据交付审批记录，确认目标分支仍在候选所保存的基点，对目标分支执行快进并刷新中心读取的镜像。之后在管理台执行 Git 核验。候选需处于已批准状态，分支、候选与批准的证据快照均须匹配。
+
+```sh
+bash scripts/stage3-db.sh backup titan-stage3-delivery dashboard/deployment/.env.local /private/tmp/titan-stage3.dump
+bash scripts/stage3-db.sh restore titan-stage3-delivery titan-stage3-restored dashboard/deployment/.env.local /private/tmp/titan-stage3.dump
+bash scripts/stage3-db.sh upgrade titan-stage3-delivery dashboard/deployment/.env.local /private/tmp/titan-stage3-before-upgrade.dump
+```
+
+备份目标须为新文件，恢复目标须为独立项目及空数据库。升级先备份，然后重复运行迁移并检查 Compose 服务。

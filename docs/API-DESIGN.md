@@ -148,3 +148,33 @@ HTTP 200 返回结束后的原租约字段以及 `bug_id`。执行状态、业�
 | 422 | `invalid_bug_result`、`invalid_bug_worktree`、`invalid_fix_commit` 或 `wrong_fix_base` | 核对结果字段、Git Worktree、修复基准和已发布的提交引用 |
 
 模型输出无法解析时，节点提交 `status=failed`、`reason=invalid_bug_result`。中心拒绝业务结果时，节点使用 `bug_result_rejected` 结束该执行。两种情况均按既有执行重试流程处理。
+
+## 阶段 3 质量与交付
+
+| 方法与路径 | 请求 | 结果 |
+| --- | --- | --- |
+| `GET /api/features/{featureId}/delivery` | Feature ID | 项目成员读取候选、仓库、批准修订、目标分支和可执行动作 |
+| `POST /api/features/{featureId}/deliveries` | Feature 的 `version`、完整 `candidate_sha`、`summary`、`test_plan`、`release_notes`、`rollback_plan` | 当前负责人登记，HTTP 201 返回草稿及门禁 |
+| `GET /api/deliveries/{id}` | 交付 ID | 候选、Git 元数据、`checks`、`quality`、`risks`、`history`、`allowed_actions` |
+| `POST /api/deliveries/{id}/quality` | 候选 `version`、`kind`、`execution_id`、`result`、`report_path`、`summary` | 具名成员登记本人测试、自动化或审查结果，HTTP 200 返回更新候选 |
+| `POST /api/deliveries/{id}/risk` | 候选 `version`、`title`、`description`、`mitigation`，可加 `bug_id` | 负责人登记候选范围的待批风险，HTTP 200 返回更新候选 |
+| `POST /api/deliveries/{id}/risk/{riskId}/decision` | 候选 `version`、`decision`、`reason` | 独立审批人批准或拒绝风险 |
+| `POST /api/deliveries/{id}/{submit,approve,reject,integrate}` | 候选 `version`。退回还需 `reason` | 分别由负责人、独立审批人、独立审批人、项目负责人或管理员执行，HTTP 200 返回更新候选 |
+
+提交哈希使用小写 40 或 64 位十六进制。质量类型为 `test`、`automation` 或 `review`，结果为 `passed` 或 `failed`，报告位置使用工作区相对路径。文本上限为 4,000 字符，风险标题上限 200，审批理由上限 1,000，报告路径上限 512。风险决策使用 `approve` 或 `reject`。
+
+```json
+{"version":3,"kind":"test","execution_id":"EXEC-123","result":"passed","report_path":"reports/discount.md","summary":"候选折扣结果为 90 元"}
+```
+
+门禁明细包含 `code`、`passed` 和 `detail`。HTTP 403 `delivery_role_required` 表示成员权限或职责独立性不符。HTTP 409 `delivery_gate_blocked`、`delivery_evidence_changed` 和 `delivery_branch_changed` 分别表示门禁未通过、送审快照失效和 Git 分支位置不符。HTTP 422 `quality_evidence_mismatch` 表示执行、候选、身份或工作区无法匹配。
+
+## 阶段 3 项目运营
+
+| 方法与路径 | 请求 | 响应 |
+| --- | --- | --- |
+| `GET /api/projects/{projectId}/operations` | 可选 `q`、`limit`、`unread_only` | 指标、节点、Agent、通知、审计、搜索、数据时间和来源。审计只对项目负责人、管理员或审批人可见 |
+| `POST /api/projects/{projectId}/operations/notifications/{notificationId}/read` | 项目成员令牌、幂等键和通知 ID | 标为本人已读，返回 `id`、`read_at` |
+| `GET /api/projects/{projectId}/assistant` | 必填 `question`，1 至 240 字符 | `intent`、`answer`、证据列表 `items`、数据时间和来源 |
+
+运营列表默认 20 条、最多 100 条。搜索最长 160 字符。项目外访问收到 404，助手不支持的查询收到 422 `unsupported_question`。
