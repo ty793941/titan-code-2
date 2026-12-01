@@ -45,3 +45,5 @@ STAGE2_MODEL_PORT=11443 \
 STAGE2_MODEL_ID=titan-qwen \
 python3 tests/stage2_collaboration_integration.py
 ```
+
+在第二条命令中加上 `STAGE2_EDIT_MODEL_PORT=11444` 可启用实际写入工具的回归。编辑端口使用支持工具调用的本地 OpenAI 兼容服务，本次使用 llama.cpp 的 `--jinja` 模式。回归仅授权修复会话修改测试 Worktree 中的 `discount.txt`，复测会话只读取计算输入，验收脚本核对工具调用及 Git 差异后提交证据。

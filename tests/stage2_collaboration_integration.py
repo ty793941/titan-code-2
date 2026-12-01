@@ -55,8 +55,11 @@ def local_model():
     poc = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(poc)
     model = f"ollama/{name}"
+    edit_port = int(os.getenv("STAGE2_EDIT_MODEL_PORT", "0"))
+    if not 0 <= edit_port <= 65535:
+        raise ValueError("编辑模型端口格式无效")
 
-    def infer(checkout, prompt):
+    def infer(checkout, prompt, edit_file=None):
         with TemporaryDirectory(prefix="stage2-model-") as directory, socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             engine_port = listener.getsockname()[1]
@@ -64,8 +67,16 @@ def local_model():
             root = Path(directory).resolve()
             config_dir = root / "config/opencode"
             config_dir.mkdir(parents=True)
-            config = poc.workspace_config(port, model)
-            config["provider"]["ollama"]["models"][name]["limit"]["output"] = 40
+            config = poc.workspace_config(edit_port if edit_file else port, model)
+            model_config = config["provider"]["ollama"]["models"][name]
+            model_config["limit"]["output"] = 40
+            if edit_file:
+                relative_path = edit_file.resolve().relative_to(checkout.resolve()).as_posix()
+                config["permission"]["edit"] = {"*": "deny", relative_path: "allow"}
+                config["permission"]["read"] = {"*": "deny", relative_path: "allow"}
+                config["permission"]["external_directory"] = "deny"
+                config["agent"]["build"]["prompt"] = "You are a coding assistant. Use the write tool when asked to modify a file."
+                model_config.update({"tool_call": True, "limit": {"context": 8192, "output": 512}})
             (config_dir / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
             password = secrets.token_urlsafe(32)
             client = poc.Client(engine_port, checkout, password)
@@ -79,7 +90,7 @@ def local_model():
                 payload = {"messageID": message_id, "model": {"providerID": "ollama", "modelID": name},
                            "parts": [{"type": "text", "text": prompt}]}
                 deadline = monotonic() + 40
-                with client.open("/event", timeout=10) as stream:
+                with client.open("/event", timeout=20 if edit_file else 10) as stream:
                     client.get_json(route + "/prompt_async", payload)
                     for _, event in poc.event_frames(stream):
                         if event["type"] == "session.idle" and event["properties"].get("sessionID") == session_id:
@@ -91,17 +102,25 @@ def local_model():
                 replies = [m for m in messages if m["info"].get("parentID") == message_id
                            and m["info"]["role"] == "assistant"]
                 assert replies and replies[-1]["info"].get("finish") == "stop", "模型未正常结束"
+                if edit_file:
+                    writes = [part for reply in replies for part in reply["parts"]
+                              if part["type"] == "tool" and part.get("tool") == "write"
+                              and part.get("state", {}).get("status") == "completed"]
+                    assert any(part["state"]["input"].get("filePath") == str(edit_file.resolve())
+                               for part in writes), "模型未通过工具实际更新目标文件"
+                    print(f"OpenCode {session_id} 使用工具更新 {edit_file.name}", flush=True)
+                    return session_id, int(edit_file.read_text(encoding="utf-8").strip())
                 answer = "".join(part.get("text", "") for part in replies[-1]["parts"]
                                  if part["type"] == "text").strip()
                 assert answer.isascii() and answer.isdecimal() and len(answer) <= 3, repr(answer)
                 print(f"OpenCode {session_id} 返回 {answer}", flush=True)
                 return session_id, int(answer)
 
-    return infer
+    return infer, bool(edit_port)
 
 
 def run():
-    infer = local_model()
+    infer, tool_edit = local_model() or (None, False)
     run_id = secrets.token_hex(8)
     project_id = "collaboration-" + run_id
     repository_id = "collaboration-repo-" + run_id
@@ -272,12 +291,21 @@ def run():
             fix_session = None
             discount = 5 if round_no == 1 else 10
             amount = 100 - discount
-            if infer:
+            discount_file = fix_dir / "discount.txt"
+            if tool_edit:
+                fix_session, written = infer(
+                    fix_dir,
+                    f"Call the write tool for the file {discount_file.resolve()} with content {amount} followed by a newline. After writing, say done.",
+                    edit_file=discount_file)
+                assert written == amount, f"修复金额错误，文件内容为 {written}"
+                assert git(fix_dir, "status", "--short") == "M discount.txt"
+            elif infer:
                 fix_session, proposed = infer(
                     fix_dir, f"Solve the subtraction 100 - {discount}. Reply with the number only.")
                 assert proposed == amount, f"修复金额错误，模型返回 {proposed}"
                 amount = proposed
-            (fix_dir / "discount.txt").write_text(f"{amount}\n", encoding="utf-8")
+            if not tool_edit:
+                discount_file.write_text(f"{amount}\n", encoding="utf-8")
             sha = git_commit(fix_dir, f"修复折扣 {round_no}")
             git(work, "push", "-q", str(mirror), f"HEAD:refs/heads/base-{round_no}",
                 f"{fix_branch}:refs/heads/{fix_branch}")
