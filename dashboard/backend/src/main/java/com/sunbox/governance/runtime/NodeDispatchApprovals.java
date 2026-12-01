@@ -56,6 +56,7 @@ final class NodeDispatchApprovals {
             throw new IllegalArgumentException("节点授权工作区和分支无效");
         }
         var task = json.createObjectNode().put("task_id", taskId)
+                .put("task_type", dispatch.path("task_type").asText())
                 .put("execution_id", dispatch.path("execution_id").asText())
                 .put("task_version", dispatch.path("task_version").asInt())
                 .put("base_commit", commit)

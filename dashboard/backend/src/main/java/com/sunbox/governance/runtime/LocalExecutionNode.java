@@ -46,9 +46,7 @@ public class LocalExecutionNode implements ApplicationRunner {
                 required("DEVICE_TOKEN"), json);
         String approvalDir = env.getProperty("NODE_DISPATCH_APPROVALS_DIR");
         boolean pollingEnabled = approvalDir != null && !approvalDir.isBlank();
-        var runtime = new OpenCodeAdapter(URI.create(required("OPENCODE_URL")),
-                env.getProperty("NODE_OPENCODE_USERNAME", "opencode"),
-                env.getProperty("NODE_OPENCODE_PASSWORD"), json, pollingEnabled);
+        var runtime = openCode(pollingEnabled ? OpenCodeAdapter.Access.EDIT : OpenCodeAdapter.Access.UNRESTRICTED);
         var spool = new EventSpool(Path.of(required("SPOOL_FILE")), 1_000, json);
         String memberToken = env.getProperty("NODE_MEMBER_TOKEN");
         if (memberToken != null && !memberToken.isBlank()) {
@@ -65,12 +63,19 @@ public class LocalExecutionNode implements ApplicationRunner {
             var approvals = new NodeDispatchApprovals(Path.of(approvalDir), required("REPOSITORY_ID"),
                     required("MODEL_PROVIDER"), required("MODEL_ID"), json);
             dispatchWorkers = new DispatchWorkers(env.getProperty("NODE_MAX_CONCURRENT_TASKS"));
-            workers.scheduleWithFixedDelay(() -> receiveDispatch(center, runtime, spool, approvals),
+            var testingRuntime = openCode(OpenCodeAdapter.Access.READ_ONLY);
+            workers.scheduleWithFixedDelay(() -> receiveDispatch(center, runtime, testingRuntime, spool, approvals),
                     0, 5, TimeUnit.SECONDS);
         } else if (taskFile != null && !taskFile.isBlank()) {
             var task = json.readTree(Path.of(taskFile).toFile());
             workers.execute(() -> executeTask(center, runtime, spool, task, null));
         }
+    }
+
+    private OpenCodeAdapter openCode(OpenCodeAdapter.Access access) {
+        return new OpenCodeAdapter(URI.create(required("OPENCODE_URL")),
+                env.getProperty("NODE_OPENCODE_USERNAME", "opencode"),
+                env.getProperty("NODE_OPENCODE_PASSWORD"), json, access);
     }
 
     @PreDestroy
@@ -104,7 +109,7 @@ public class LocalExecutionNode implements ApplicationRunner {
         }
     }
 
-    private void receiveDispatch(NodeCenterClient center, AgentRuntime runtime, EventSpool spool,
+    private void receiveDispatch(NodeCenterClient center, AgentRuntime runtime, AgentRuntime testingRuntime, EventSpool spool,
             NodeDispatchApprovals approvals) {
         try {
             if (!dispatchWorkers.hasCapacity() || !runtime.health().healthy()) {
@@ -122,8 +127,10 @@ public class LocalExecutionNode implements ApplicationRunner {
                     }
                     var binding = binding(task.get());
                     Path worktree = validateWorktree(binding);
+                    AgentRuntime assignedRuntime = "testing".equals(field(task.get(), "task_type"))
+                            ? testingRuntime : runtime;
                     dispatchWorkers.tryStart(field(task.get(), "task_id"), worktree, binding.branch(),
-                            () -> executeDispatch(center, runtime, spool, dispatch, task.get(), worktree));
+                            () -> executeDispatch(center, assignedRuntime, spool, dispatch, task.get(), worktree));
                 } catch (IOException | IllegalArgumentException error) {
                     LOGGER.warn("node_dispatch_pending dispatch_id={} error_type={}",
                             dispatchId, error.getClass().getSimpleName());

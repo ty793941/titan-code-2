@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -93,6 +94,39 @@ class OpenCodeAdapterTest {
         exchange.sendResponseHeaders(200, bytes.length);
         try (var stream = exchange.getResponseBody()) {
             stream.write(bytes);
+        }
+    }
+
+    @Test
+    void testingDispatchCannotCreateOrResumeAnEditableSession() throws Exception {
+        var json = new ObjectMapper();
+        var permission = new AtomicReference<com.fasterxml.jackson.databind.JsonNode>();
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/session", exchange -> {
+            if ("POST".equals(exchange.getRequestMethod())) {
+                permission.set(json.readTree(exchange.getRequestBody()).path("permission"));
+            }
+            respond(exchange, "application/json", json.writeValueAsString(Map.of(
+                    "id", "ses_testing", "directory", directory.toString(), "permission", permission.get())));
+        });
+        server.start();
+        try {
+            var address = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+            var tester = new OpenCodeAdapter(address, "opencode", null, json, OpenCodeAdapter.Access.READ_ONLY);
+            var developer = new OpenCodeAdapter(address, "opencode", null, json, OpenCodeAdapter.Access.EDIT);
+            var session = tester.createSession(directory, "复测");
+            assertTrue(permission.get().isArray());
+            for (var entry : permission.get()) {
+                if ("allow".equals(entry.path("action").asText())) {
+                    assertTrue(List.of("read", "glob", "grep", "list").contains(entry.path("permission").asText()));
+                }
+            }
+            assertEquals(session, tester.resumeSession(directory, session.id()));
+            assertThrows(IOException.class, () -> developer.resumeSession(directory, session.id()));
+            developer.createSession(directory, "修复");
+            assertThrows(IOException.class, () -> tester.resumeSession(directory, session.id()));
+        } finally {
+            server.stop(0);
         }
     }
 }
