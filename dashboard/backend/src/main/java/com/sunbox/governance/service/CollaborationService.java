@@ -199,6 +199,9 @@ public class CollaborationService {
                 || !Set.of("accepted", "in_progress", "rework").contains(task.get("status"))) {
             throw new RuleViolation(409, "task_acceptance_required", "需要当前 Agent 接收交接后才能创建执行");
         }
+        if (TaskService.testerWriteTask(agent.get("role"), task.get("task_type"))) {
+            throw new RuleViolation(403, "tester_write_task_forbidden", "测试 Agent 不能执行实施或修复任务");
+        }
         if (Set.of("implementation", "bug_fix").contains(task.get("task_type"))
                 && (!"approved".equals(task.get("revision_status"))
                     || (task.get("spec_revision_id") != null

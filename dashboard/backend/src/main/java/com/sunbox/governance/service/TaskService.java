@@ -114,10 +114,13 @@ public class TaskService {
         String project = text(current.feature(), "project_id");
         if (body.assignedAgentId() != null) {
             var agent = store.one("""
-                    SELECT member_id FROM agent WHERE agent_id = ? AND project_id = ? AND status <> 'disabled'
+                    SELECT member_id, role FROM agent WHERE agent_id = ? AND project_id = ? AND status <> 'disabled'
                     """, body.assignedAgentId(), project);
             if (agent == null || (executor != null && !executor.equals(agent.get("member_id")))) {
                 throw new RuleViolation(422, "invalid_assigned_agent", "请选择当前项目内属于接收成员的 Agent", "assigned_agent_id");
+            }
+            if (testerWriteTask(agent.get("role"), current.task().get("task_type"))) {
+                throw new RuleViolation(422, "tester_write_task_forbidden", "测试 Agent 不能执行实施或修复任务", "assigned_agent_id");
             }
             executor = text(agent, "member_id");
         }
@@ -126,6 +129,10 @@ public class TaskService {
         requireMember(project, verifier, "verifier_member_id");
         return assignTask(actor, current, executor, verifier, body.assignedAgentId(), body.acceptanceCriteria(),
                 body.reason(), body.dueAt());
+    }
+
+    static boolean testerWriteTask(Object role, Object type) {
+        return "tester".equals(role) && Set.of("implementation", "bug_fix").contains(type);
     }
 
     Map<String, Object> createAgentTask(String actor, Map<String, Object> feature, String title, String type,

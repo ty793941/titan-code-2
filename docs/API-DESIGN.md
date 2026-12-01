@@ -106,6 +106,8 @@
 
 派发或领取时，旧版本返回 `version_conflict`，节点离线返回 `node_offline`，未确认派发返回 `dispatch_not_acknowledged`，已持有租约返回 `lease_conflict`，批准失效返回 `approved_baseline_required`，均使用 HTTP 409。仓库提交不存在返回 422 `invalid_commit`。OpenCode 失败作为持久化执行结果上报。查询重试记录时，`scheduled` 表示等待再次领取，第三次失败记录 `manual`，等待负责人处理。
 
+测试 Agent 分配到实施或修复任务时，分配接口返回 422 `tester_write_task_forbidden`。已接受的历史分配在创建执行或设备领取时返回 403，中心发布派发时返回 409 `execution_not_dispatchable`。
+
 ## Bug 与复测
 
 | 方法与路径 | 必填字段 | 权限和结果 |

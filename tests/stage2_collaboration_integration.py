@@ -197,6 +197,48 @@ def run():
         write(f"/agents/{agents['tester']}/nodes", {"version": 1, "node_id": nodes["tester"]},
               "tester", "authorized-node")
 
+        for task_type in ("implementation", "bug_fix"):
+            task = write(f"{prefix}/tasks", {
+                "title": "验证测试角色的分派限制", "task_type": task_type,
+                "acceptance_criteria": "测试角色只执行复测",
+            }, "owner", f"tester-restriction-{task_type}", 201)
+            rejected = write(f"/tasks/{task['task_id']}/reassign", {
+                "version": task["version"], "assigned_agent_id": agents["tester"],
+                "acceptance_criteria": "测试角色只执行复测",
+            }, "owner", f"assign-tester-{task_type}", 422)
+            assert rejected["detail"]["code"] == "tester_write_task_forbidden"
+            task_id = task["task_id"]
+            assert expect(get(f"/api/tasks/{task_id}", tokens["owner"]), 200)["status"] == "pending"
+
+            # 模拟升级前已经存在的测试角色分派，验证运行入口也会拦截。
+            sql(f"""
+                UPDATE task SET status = 'accepted', assignee_member_id = '{actors["tester"]}',
+                    assigned_agent_id = '{agents["tester"]}', spec_revision_id = '{revision}'
+                WHERE task_id = '{task_id}';
+            """)
+            session_path = f"/agents/{agents['tester']}/sessions"
+            session = write(session_path, {"task_id": task_id}, "tester", f"legacy-session-{task_type}", 201)
+            session_id = session["session_id"]
+            rejected = write(f"{session_path}/{session_id}/executions", {"version": session["version"]},
+                             "tester", f"legacy-execution-{task_type}", 403)
+            assert rejected["detail"]["code"] == "tester_write_task_forbidden"
+            if os.environ.get("STAGE2_RUNTIME_HTTP") == "1":
+                execution_id = f"legacy-{task_type}-{run_id}"
+                sql(f"""
+                    INSERT INTO agent_execution(execution_id, session_id, agent_id, task_id, node_id, attempt, status,
+                        runtime_provider_id) VALUES ('{execution_id}', '{session_id}', '{agents["tester"]}',
+                        '{task_id}', '{nodes["tester"]}', 1, 'queued', 'opencode');
+                """)
+                publish = write(f"/tasks/{task_id}/node-dispatches", {
+                    "execution_id": execution_id, "task_version": task["version"], "base_commit": base,
+                }, "owner", f"legacy-publish-{task_type}", 409)
+                assert publish["detail"]["code"] == "execution_not_dispatchable"
+                lease = expect(post(f"/api/nodes/{nodes['tester']}/tasks/{task_id}/lease", {
+                    "execution_id": execution_id, "task_version": task["version"], "spec_revision_id": revision,
+                    "worktree_path": str(work), "branch_name": "task/legacy", "base_commit": base,
+                }, devices["tester"], f"legacy-claim-{task_type}"), 403)
+                assert lease["detail"]["code"] == "tester_write_task_forbidden"
+
         bug_body = {
             "title": "折扣金额计算错误", "reproduction_steps": "满 100 元订单查看折扣",
             "expected_result": "显示 90 元", "actual_result": "显示 100 元",

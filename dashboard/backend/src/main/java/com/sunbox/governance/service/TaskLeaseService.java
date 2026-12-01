@@ -47,7 +47,7 @@ public class TaskLeaseService {
             }
             verifyBaseline(task, body.specRevisionId());
             var execution = store.one("""
-                    SELECT e.*, s.external_session_id FROM agent_execution e
+                    SELECT e.*, s.external_session_id, a.role AS agent_role FROM agent_execution e
                     JOIN agent_session s ON s.session_id = e.session_id
                     JOIN agent a ON a.agent_id = e.agent_id
                     WHERE e.execution_id = ? AND e.task_id = ? AND e.node_id = ?
@@ -63,6 +63,9 @@ public class TaskLeaseService {
             if (execution == null || !Set.of("running", "queued").contains(text(execution, "status"))
                     || !Objects.equals(task.get("assigned_agent_id"), execution.get("agent_id"))) {
                 throw conflict("execution_not_available", "执行尝试未分派给当前任务和节点");
+            }
+            if (TaskService.testerWriteTask(execution.get("agent_role"), task.get("task_type"))) {
+                throw new RuleViolation(403, "tester_write_task_forbidden", "测试 Agent 不能执行实施或修复任务");
             }
             dispatches.requireAcknowledged(nodeId, taskId, body);
             if (store.one("""

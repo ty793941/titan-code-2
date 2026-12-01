@@ -33,6 +33,7 @@ public class NodeDispatchService {
                 AND a.status <> 'disabled' AND d.task_version = t.version AND d.repository_id = f.repository_id
                 AND f.status NOT IN ('cancelled', 'delivered')
                 AND t.status IN ('accepted', 'in_progress', 'rework')
+                AND (a.role <> 'tester' OR t.task_type = 'testing')
                 AND (t.task_type = 'testing' OR (
                     d.spec_revision_id = t.spec_revision_id
                     AND d.spec_revision_id = f.current_spec_revision_id AND r.status = 'approved'
@@ -76,6 +77,7 @@ public class NodeDispatchService {
                     AND n.project_id = f.project_id AND n.member_id = t.assignee_member_id
                     AND n.status <> 'disabled' AND a.project_id = f.project_id AND a.status <> 'disabled'
                     AND a.member_id = n.member_id AND a.agent_id = t.assigned_agent_id
+                    AND (a.role <> 'tester' OR t.task_type = 'testing')
                     AND s.node_id = e.node_id AND s.task_id = e.task_id AND s.agent_id = e.agent_id
                     AND (a.node_id = n.node_id OR EXISTS (
                         SELECT 1 FROM agent_node_authorization x WHERE x.agent_id = a.agent_id AND x.node_id = n.node_id
