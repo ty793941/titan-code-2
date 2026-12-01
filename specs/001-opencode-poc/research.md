@@ -12,12 +12,14 @@
 | 本地服务与认证 | `GET /global/health`、`GET /session` | 版本为 1.19.6，健康状态为 true。未授权查询返回 401。 |
 | 会话创建和查询 | `POST /session`、`GET /session/{id}` | 两个临时 Git 仓库均创建成功。服务退出后使用原数据目录重新启动，可按原 ID 查询。 |
 | 工作区边界 | 带不同 `directory` 的列表与按 ID 查询 | 列表按工作区区分，另一工作区按原 ID 查询返回 200。生产节点须显式验证会话归属，并按授权边界隔离进程和数据目录。 |
-| 异步提交、事件与状态 | `POST /session/{id}/prompt_async`、`GET /event`、`GET /session/status` | 记录到 `message.updated`、`message.part.updated`、`session.diff` 和 `session.status`。两次官方免费模型测试均遇到 `free_tier_limit`。本地 CPU 模型服务已完成真实请求，收到真实完成前错误或超时事件，精确回复证据仍待补齐。 |
+| 异步提交、事件与状态 | `POST /session/{id}/prompt_async`、`GET /event`、`GET /session/status` | 记录到 `message.updated`、`message.part.updated`、`session.diff` 和 `session.status`。两次官方免费模型测试均遇到 `free_tier_limit`。SmolLM 135M 返回文本但未命中固定标记。Qwen2.5 0.5B 通过 llama.cpp CPU 复跑，精确返回 `POC_SMOKE_OK`，收到文本增量及 `session.idle`。 |
 | 中断 | `POST /session/{id}/abort` | 收到 busy 后中断返回 true。历史消息记录 `MessageAbortedError`。 |
 | 重连 | `GET /event`、`GET /session/{id}/message` | 重连首帧为 `server.connected`，可以回查持久化消息。观测帧没有 SSE event ID。遗漏事件完整补偿仍需验证。 |
 | 工具权限、并发、桌面接管 | 待测 | 验证程序写入默认拒绝工具的临时配置。拒绝行为、并发和桌面会话边界待单独复验。 |
 
 一次可复跑的中断记录来自 `opencode/nemotron-3.5-lightning-free`，请求 ID 为 `msg_01a22ca24712172b691810a041`，服务回写助手消息 ID `msg_22ca247690014baKFGOinZIoDG`。这些是 OpenCode 会话及消息证据。中心调度系统后续需保留自己的执行编号。
+
+2026-12-01 正式脚本复跑结果为退出码 0。成功会话 `ses_dd0ab78d7ffemTpmsgj7WZVY95`，请求 `msg_01a22f5487b0f5f939c2a0c447`，回复 `msg_22f5489a1001XcklMUtQSto6VW`。独立中断返回 true，历史记录 `MessageAbortedError`。节点落盘补传和两类并行执行的实测见 [阶段 2 验收记录](../../docs/STAGE-2-ACCEPTANCE.md)。
 
 ## Spec Kit 基线
 

@@ -92,8 +92,16 @@ def setup_workspace(path, ollama_port=None, model=None):
                 "npm": "@ai-sdk/openai-compatible",
                 "name": "Ollama",
                 "options": {"baseURL": f"http://127.0.0.1:{ollama_port}/v1"},
-                "models": {model_id: {"name": model_id, "tool_call": False}},
+                "models": {model_id: {
+                    "name": model_id,
+                    "tool_call": False,
+                    "limit": {"context": 4096, "output": 32},
+                    "options": {"temperature": 0},
+                }},
             },
+        }
+        config["agent"] = {
+            "build": {"prompt": "Follow the user instruction exactly. Output the requested text only."},
         }
     (path / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
 
@@ -274,7 +282,8 @@ def main():
         return 1
     if args.model:
         reply = evidence["execution"]["assistant"]
-        if not reply or not reply["completed"] or evidence["interrupt"]["abort"] is not True:
+        if (not reply or not reply["completed"] or "session.idle" not in evidence["execution"]["events"]
+                or evidence["interrupt"]["abort"] is not True):
             return 1
     return 0
 

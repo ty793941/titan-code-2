@@ -16,9 +16,13 @@ docker compose -p agent-governance \
 | `API_PORT` | `18080` | 中心 API 宿主机端口 |
 | `FRONTEND_PORT` | `18081` | 管理台宿主机端口 |
 
-迁移容器顺序执行 `database/schema.sql` 和 `database/init-data.sql`，成功后启动中心 API。API 就绪后，前端容器在同源下将 `/api/` 转发到 `api:8000`。用 `GET /health/live` 检查中心进程，用 `GET /health/ready` 检查数据库连接。初始化脚本仅创建基础结构。项目、成员、角色和令牌由受权环境配置。
+迁移容器顺序执行 `database/schema.sql`、`database/runtime-node.sql`、`database/runtime-dispatch.sql` 和 `database/init-data.sql`，成功后启动中心 API。API 就绪后，前端容器在同源下将 `/api/` 转发到 `api:8000`。用 `GET /health/live` 检查中心进程，用 `GET /health/ready` 检查数据库连接。初始化脚本登记 OpenCode 运行时。项目、成员、角色和令牌由受权环境配置。
 
 中心服务将 `dashboard/deployment/repository-mirrors` 以只读方式挂载为 `/repositories`。每个裸镜像命名为仓库 ID 的 SHA-256 小写十六进制值加 `.git`。规范分析使用修订登记的 Git 提交，各 Markdown 文件上限为 256 KiB。
+
+## 执行节点
+
+在成员机器的授权工作区运行节点和 OpenCode。中心负责派发，节点凭据用于领取和回传。完整启动参数及本地审批文件格式见 [节点任务派发](../collaboration/runtime/NODE-DISPATCH.md)。
 
 ## 本地前端开发
 

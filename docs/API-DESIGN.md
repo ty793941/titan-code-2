@@ -75,3 +75,47 @@
 | `GET /api/{issues,handoffs,sessions,executions}/{id}/timeline` | 路径参数为该记录 ID。默认 `limit=50` | `items`、`updated_at`、`source_status`。事件字段含 `source`、`id`、`status`、`occurred_at` |
 
 管理台在范围表单中接收项目 ID 和成员令牌，规范一致性视图另需 Feature ID。应用范围后按授权项目查询。点击记录编号查看详情，点击刷新重新请求该项目列表。节点和交接记录的逐条 `source_status` 可提示过期。初次进入显示输入提示，无数据时显示空状态，失败时显示 API 返回的业务错误。
+
+## 工作台与任务
+
+| 方法与路径 | 参数 | 结果 |
+| --- | --- | --- |
+| `GET /api/dashboard/me` | `project_id` 必填 | 当前成员、项目角色、来源时间和六项数量。数量包括负责及待接收的 Feature、指派及委派任务、待验收任务和待审批规范 |
+| `GET /api/features` | `project_id` 必填，`owner_member_id=me` 可选 | 分页列表，含 `items`、`next_cursor`、`updated_at` 和 `source_status` |
+| `GET /api/tasks` | `project_id` 必填，可按 `feature_id` 或 `view` 筛选 | 任务分页列表。`view` 可取 `assigned_to_me`、`delegated_by_me` 或 `verify_by_me` |
+| `GET /api/features/{id}` | Feature ID | Feature 字段、`current_revision` 和 `allowed_actions` |
+| `GET /api/tasks/{id}` | Task ID | 任务字段、最近交接、证据、结果历史和 `allowed_actions` |
+
+列表的 `limit` 默认为 20，最大 100。下一页使用上一页返回的 `next_cursor`。项目外成员读取列表和详情收到 404。写操作沿用 [Feature 契约](../specs/002-feature-ownership/contracts/features.md) 和 [规范审批契约](../specs/003-spec-approval/contracts/spec-revisions.md)。
+
+## 节点派发、租约和事件
+
+| 方法与路径 | 载荷与身份 | 结果 |
+| --- | --- | --- |
+| `POST /api/tasks/{taskId}/node-dispatches` | Feature 负责人提交 `execution_id`、`task_version` 和完整 `base_commit` | 201，返回派发记录，包含目标节点 ID、仓库 ID 和规范修订 ID |
+| `GET /api/nodes/{nodeId}/dispatches` | 所属设备令牌 | 返回设备可见派发，最多 100 条，按创建时间及 ID 排序 |
+| `POST /api/nodes/{nodeId}/dispatches/{dispatchId}/acknowledge` | 目标设备提交派发 `version` | 200，第一次确认产生 `acknowledged_at` 并递增版本 |
+| `POST /api/nodes/{nodeId}/tasks/{taskId}/lease` | 目标设备提交 `execution_id`、`task_version`、`worktree_path`、`branch_name`、`base_commit`。正式实施提交 `spec_revision_id` | 200，返回租约 ID、版本、截止时间和工作区引用 |
+| `POST /api/nodes/{nodeId}/tasks/{taskId}/lease/{leaseId}/session` | 目标设备提交租约版本及 `external_session_id` | 返回当前租约，持久化原会话映射 |
+| `POST /api/nodes/{nodeId}/tasks/{taskId}/lease/{leaseId}/renew` | 目标设备提交租约版本 | 返回延长后的租约和新版本 |
+| `POST /api/nodes/{nodeId}/tasks/{taskId}/lease/{leaseId}/finish` | 目标设备提交租约版本、`status` 和可选 `commit_sha`、`reason` | 执行状态为 `succeeded`、`failed` 或 `interrupted`，返回已结束租约 |
+| `POST /api/nodes/{nodeId}/events/batch` | 目标设备提交 1–100 条记录，可用查询参数 `executionId` 绑定该设备的执行 | `received` 为本批数量，`accepted` 为新增数量。相同事件重放不增加数量 |
+| `POST /api/nodes/{nodeId}/event-gaps` | 目标设备提交正整数 `first_sequence`、`last_sequence` | 返回 `status=manual` 和缺口结束序号 `through` |
+
+事件字段为 `event_key`、正整数 `sequence_no`、`event_type`、可选 `payload` 和 RFC 3339 格式的 `occurred_at`。序号按设备分配。键、序号重复但执行或内容不同会返回 409 `event_sequence_conflict`。时间线用 `GET /api/{tasks,issues,handoffs,sessions,executions}/{id}/timeline` 查询，默认 50 条，项目外成员收到 404。
+
+派发或领取时，旧版本返回 `version_conflict`，节点离线返回 `node_offline`，未确认派发返回 `dispatch_not_acknowledged`，已持有租约返回 `lease_conflict`，批准失效返回 `approved_baseline_required`，均使用 HTTP 409。仓库提交不存在返回 422 `invalid_commit`。OpenCode 失败作为持久化执行结果上报。查询重试记录时，`scheduled` 表示等待再次领取，第三次失败记录 `manual`，等待负责人处理。
+
+## Bug 与复测
+
+| 方法与路径 | 必填字段 | 权限和结果 |
+| --- | --- | --- |
+| `POST /api/features/{featureId}/issues` | `title`、`reproduction_steps`、`tested_commit_sha`、`tester_agent_id`、`evidence` | 测试 Agent 所属成员提交，返回 201 和 Bug。可选 `description`、`expected_result`、`actual_result`、`environment`。证据为 1–20 条文本 |
+| `POST /api/issues/{id}/iterations/{iterationId}/submit-fix` | `version`、`execution_id`、`commit_sha`、`root_cause`、`fix_summary`、`developer_test_result` | 指定开发 Agent 所属成员提交，返回当前修复轮次及复测任务 |
+| `POST /api/issues/{id}/iterations/{iterationId}/submit-retest` | `version`、`execution_id`、`commit_sha`、`passed`、`retest_result`。失败时还需 `rejection_reason` | 原测试 Agent 所属成员提交。通过进入 `VERIFYING`，失败时保留历史并建立下一轮 |
+| `POST /api/issues/{id}/close` | `version` | 原测试 Agent 所属成员提交。通过轮次、提交和执行证据齐全时返回 `CLOSED` |
+| `GET /api/issues/{id}/iterations` | Bug ID | 读取该 Bug 的轮次数组 |
+
+创建示例为 `{"title":"折扣金额错误","reproduction_steps":"创建 100 元订单","tested_commit_sha":"67848d3c424888d0c16a0282954a1fcccf84e234","tester_agent_id":"agent-tester","evidence":["折扣用例执行记录"]}`。响应包含 `bug_id`、`feature_id`、`current_iteration`、`version`、`status` 和角色 ID。未找到可用开发 Agent 时状态为 `OPEN`，分配成功时为 `ASSIGNED`。
+
+当前轮次不接受该操作时返回 409 `invalid_iteration_state`。缺少与已接收任务和 Worktree 关联的成功执行时返回 409 `execution_evidence_required`。复测提交与修复版本不同返回 422 `retest_commit_mismatch`。未经原测试身份验证的关闭请求返回 403 或 409。

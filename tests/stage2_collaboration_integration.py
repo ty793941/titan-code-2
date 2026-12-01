@@ -165,6 +165,16 @@ def run():
                 "branch_name": branch, "base_commit": base_commit,
             }
             if os.environ.get("STAGE2_RUNTIME_HTTP") == "1":
+                dispatch = write(f"/tasks/{task_id}/node-dispatches", {
+                    "execution_id": execution_id, "task_version": accepted["version"], "base_commit": base_commit,
+                }, "owner", f"publish-{label}", 201)
+                node_path = f"/api/nodes/{nodes[role]}/dispatches"
+                assert any(row["dispatch_id"] == dispatch["dispatch_id"]
+                           for row in expect(get(node_path, devices[role]), 200))
+                blocked = expect(post(lease_path, lease_data, devices[role], f"before-ack-{label}"), 409)
+                assert blocked["detail"]["code"] == "dispatch_not_acknowledged"
+                expect(post(f"{node_path}/{dispatch['dispatch_id']}/acknowledge",
+                            {"version": dispatch["version"]}, devices[role], f"ack-{label}"), 200)
                 lease = expect(post(lease_path, lease_data, devices[role], f"lease-{label}"), 200)
                 finish_path = f"{lease_path}/{lease['lease_id']}/finish"
                 expect(post(finish_path, {"version": lease["version"], "status": "succeeded",

@@ -5,15 +5,15 @@
 | 验收项 | 状态 | 环境与证据 |
 | --- | --- | --- |
 | 一致性分析与审批门禁 | 通过 | 使用实际 Git 裸镜像、Spring Boot HTTP 服务和 PostgreSQL 17。验证重复任务 ID、缺少任务验收、编号漂移、无效依赖、报告数组读取、越权拒绝、重复提交、候选报告、审批拒绝与通过、修订切换和 256 KiB 限制。运行 `tests/spec_consistency_integration.py` |
-| SQL 脚本重复执行 | 通过 | 空 PostgreSQL 17 数据库中依次执行 `schema.sql` 和 `init-data.sql`，随后按相同顺序重跑成功 |
+| SQL 脚本重复执行 | 通过 | 在 PostgreSQL 17 中验证初始迁移和运行时表迁移。最终执行顺序见 [部署说明](DEPLOYMENT.md) |
 | 中心服务构建 | 通过 | Homebrew OpenJDK 25 以 release 21 编译并完成 Maven 打包，应用就绪接口返回 HTTP 200 |
 | 管理台构建 | 通过 | Node.js 24 执行 TypeScript 检查与 Vite 生产构建。Vite 代理返回管理台入口，并转发完整规范一致性 HTTP 回归 |
 | Compose 前端配置 | 通过 | 叠加中心服务和前端 Compose 文件执行 `config --quiet` |
-| 合并后的管理台联调 | 通过 | 工作台、Feature、Task、Bug、交接、Session、Execution、节点和重试使用真实 API。生产构建和前端容器健康检查通过 |
-| 双成员、双节点并行 | 通过 | 两个设备通过 HTTP 领取和结束四次执行。同一仓库的真实 Git Worktree、分支、执行和提交 ID 分开保存 |
-| 两轮 Bug 修复与复测 | 通过 | 普通业务折扣 Bug 完成首次复测失败、原开发 Agent 重派、第二次修复、原测试 Agent 复测通过和关闭。脚本为 `tests/stage2_collaboration_integration.py` |
-| 恢复、超时和重试 | 通过 | 节点事件 1–15 连续回传，首轮失败执行生成新 attempt，租约、Session、事件和重试历史可查询。交接超时和未接收阻断通过 |
+| 管理台浏览器验证 | 通过 | 实测工作台、创建与接收 Feature、登记任务、跨项目拒绝、两轮 Bug 详情与时间线，以及交接、会话、执行、节点、重试视图。 |
+| 双成员、双节点并行 | 通过 | 在同一台测试主机启动两个 Java 节点，分属两名成员，执行不同 Feature。另用一个节点运行两个 Agent。两组均核对到同时有效的两个租约、不同 Worktree 路径、分支与 OpenCode 会话，并收齐成功事件。真实推理由 llama.cpp CPU 提供。 |
+| 两轮 Bug 修复与复测 | 部分通过 | `tests/stage2_collaboration_integration.py` 使用真实 Git 和设备 HTTP API 验证两轮折扣修复、重派和关闭。回归脚本生成提交及复测结论。真模型复测时，Qwen2.5 0.5B 对应失败的 95 元结果误报通过，独立断言终止流程。真实 Agent 完整闭环待验 |
+| 恢复、超时和重试 | 通过 | 真实模型执行期间重启 Java 节点，原任务和原 OpenCode 会话继续完成，模型请求各仅一次。另在中心 HTTP 停止期间观察到两条结束事件进入节点队列，中心恢复后补传。交接阻断、超时及失败退避重试通过接口回归。 |
 | 合并后的干净环境 Compose 验收 | 通过 | 新项目 `titan-stage2-verify` 使用新 PostgreSQL 卷完成构建、迁移、重复迁移、API 和前端健康检查 |
-| 真实 OpenCode 模型完整回复 | 待补证据 | OpenCode 1.19.6、真实会话、恢复、SSE、节点能力和派发闭环通过。macOS Metal 与本地替代模型输出没有达到精确 `POC_SMOKE_OK`，未用模拟消息替代验收 |
+| 真实 OpenCode 模型完整回复 | 通过 | OpenCode 1.19.6 连接 llama.cpp 上的 Qwen2.5 0.5B，精确返回固定标记并送达会话空闲事件。独立会话通过中断并保留历史。详见 [技术验证记录](../specs/001-opencode-poc/research.md)。 |
 
 复跑一致性测试使用启动方法中的隔离 Compose 环境及真实 Git 镜像。用例会生成独立测试身份、Feature 与修订。 [部署和复验](DEPLOYMENT.md) · [测试计划](TEST-PLAN.md)

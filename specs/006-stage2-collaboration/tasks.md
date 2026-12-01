@@ -4,7 +4,7 @@
 
 ## 阶段 1 收口
 
-- [ ] T001 [P] 完成真实 OpenCode 模型执行、事件结束和中断验收，更新 specs/001-opencode-poc/research.md。
+- [x] T001 [P] 完成真实 OpenCode 模型执行、事件结束和中断验收，更新 specs/001-opencode-poc/research.md。
 - [x] T002 [P] 建立本地 Git 基线、远程 origin 和可复验的 Java Docker 启动入口，更新 docs/DEPLOYMENT.md。
 
 ## Runtime 与节点
@@ -33,7 +33,7 @@
 ## 阶段 2 验收
 
 - [x] T017 使用两个真实节点、两个隔离 Worktree 和同一测试仓库验证并行 Feature。
-- [x] T018 使用真实测试 Agent 完成 Bug 创建、两轮修复、首次复测失败、再次派发、复测通过和关闭。
+- [ ] T018 使用真实测试 Agent 完成 Bug 创建、两轮修复、首次复测失败、再次派发、复测通过和关闭。
 - [x] T019 验证 Agent 中断恢复、交接未接收阻断、交接超时、事件补传和执行重试。
 - [x] T020 运行一致性分析、Java 构建、接口回归、数据库迁移和 Docker Compose 干净环境验收，生成 docs/STAGE-2-ACCEPTANCE.md。
 

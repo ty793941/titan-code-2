@@ -37,5 +37,5 @@ T001 → T002 → T003 → T004 → T005 → T006 → T007。T008 可与 OpenCod
 
 ## 后续验收
 
-- [ ] T012 [US2] 使用可用模型在 `collaboration/runtime/opencode-adapter/poc.py` 验证完整回复和真实完成事件。
+- [x] T012 [US2] 使用可用模型在 `collaboration/runtime/opencode-adapter/poc.py` 验证完整回复和真实完成事件。
 - [ ] T013 [US2] 在 `specs/001-opencode-poc/research.md` 单独验收重连补偿、工具限制、真实并发、既有桌面会话边界。
