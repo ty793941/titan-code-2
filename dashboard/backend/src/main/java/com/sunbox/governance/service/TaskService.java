@@ -182,6 +182,30 @@ public class TaskService {
         event(completed, current.feature(), actor, "task.agent_completed", Map.of());
     }
 
+    public Map<String, Object> cancel(String actor, String taskId, Requests.CancelTask body) {
+        var current = context(actor, taskId, Role.OWNER);
+        requireState(current, body, "pending", "assigned", "accepted", "in_progress", "blocked", "rework", "submitted");
+        int changed = store.update("""
+                UPDATE agent_execution SET status = 'cancelled', error = ?, finished_at = now()
+                WHERE task_id = ? AND status IN ('queued','running')
+                """, body.reason(), taskId);
+        store.execute("""
+                UPDATE agent_session SET status = 'failed', version = version + 1, updated_at = now()
+                WHERE session_id IN (SELECT session_id FROM agent_execution WHERE task_id = ?)
+                    AND status IN ('available','running')
+                """, taskId);
+        store.execute("""
+                UPDATE task_execution_lease SET status = 'expired', ended_at = now(), version = version + 1
+                WHERE task_id = ? AND status = 'active'
+                """, taskId);
+        store.execute("""
+                UPDATE handoff SET status = 'superseded', reason = ? WHERE task_id = ?
+                    AND status IN ('pending','accepted','in_progress','blocked')
+                """, body.reason(), taskId);
+        var cancelled = update(taskId, "status = 'cancelled'");
+        return event(cancelled, current.feature(), actor, "task.cancelled", Map.of("reason", body.reason(), "executions_cancelled", changed));
+    }
+
     private void requireMember(String project, String member, String field) {
         if (member == null || !Set.of("project_owner", "approver", "admin", "member").contains(
                 java.util.Objects.toString(store.role(project, member), ""))) {

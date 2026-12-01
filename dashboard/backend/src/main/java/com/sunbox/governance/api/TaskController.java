@@ -108,4 +108,11 @@ public class TaskController {
             @RequestHeader(value = "Idempotency-Key", required = false) String key) {
         return execute(auth, key, "confirm", taskId, body, tasks::confirm, Role.OWNER);
     }
+
+    @PostMapping("/tasks/{taskId}/cancel")
+    Map<String, Object> cancel(@PathVariable String taskId, @Valid @RequestBody Requests.CancelTask body,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key) {
+        return execute(auth, key, "cancel", taskId, body, tasks::cancel, Role.OWNER);
+    }
 }

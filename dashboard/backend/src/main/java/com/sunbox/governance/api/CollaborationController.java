@@ -54,6 +54,16 @@ public class CollaborationController {
                 () -> collaboration.requireDevice(auth, nodeId), node -> collaboration.heartbeat(node, body));
     }
 
+    @PostMapping("/projects/{projectId}/nodes/{nodeId}/lifecycle")
+    Map<String, Object> nodeLifecycle(@PathVariable String projectId, @PathVariable String nodeId,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @Valid @RequestBody Requests.NodeLifecycle body) {
+        return writes.apply(auth, key, "node.lifecycle:" + nodeId, body,
+                actor -> collaboration.changeNodeLifecycle(actor, projectId, nodeId, body),
+                actor -> collaboration.requireNodeLifecycleManager(actor, projectId, nodeId));
+    }
+
     @GetMapping("/nodes/{nodeId}/credential")
     Map<String, Object> nodeCredential(@PathVariable String nodeId,
             @RequestHeader(value = "Authorization", required = false) String auth) {
@@ -118,6 +128,16 @@ public class CollaborationController {
             @Valid @RequestBody Requests.Version body) {
         return writes.apply(auth, key, "session.resume:" + agentId + ":" + sessionId, body,
                 actor -> collaboration.resumeSession(actor, agentId, sessionId, body),
+                actor -> collaboration.requireSessionOwner(actor, agentId, sessionId));
+    }
+
+    @PostMapping("/agents/{agentId}/sessions/{sessionId}/lifecycle")
+    Map<String, Object> sessionLifecycle(@PathVariable String agentId, @PathVariable String sessionId,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key,
+            @Valid @RequestBody Requests.SessionLifecycle body) {
+        return writes.apply(auth, key, "session.lifecycle:" + agentId + ":" + sessionId, body,
+                actor -> collaboration.changeSessionLifecycle(actor, agentId, sessionId, body),
                 actor -> collaboration.requireSessionOwner(actor, agentId, sessionId));
     }
 

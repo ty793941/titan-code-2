@@ -96,6 +96,17 @@ def main():
     assert answer["intent"] == "blocked_features" and answer["items"][0]["id"] == feature
     expect(get(prefix + "/assistant", tokens[peer], question="立即删除审计并批准交付"), 422)
     expect(get(prefix + "/assistant", tokens[peer], question="   "), 422)
+    lifecycle = prefix + "/nodes/" + node + "/lifecycle"
+    fixture_post(lifecycle, tokens[peer], "node-drain", {"version": 1, "action": "drain"})
+    fixture_post(lifecycle, tokens[peer], "node-enable", {"version": 2, "action": "enable"})
+    task_cancel = "/api/tasks/" + task + "/cancel"
+    cancelled = fixture_post(task_cancel, tokens[owner], "task-cancel", {"version": 1, "reason": "停止过期任务"})
+    assert cancelled["status"] == "cancelled"
+    session_path = "/api/agents/" + agent + "/sessions/" + session + "/lifecycle"
+    paused = fixture_post(session_path, tokens[peer], "session-pause", {"version": 1, "action": "pause"})
+    assert paused["status"] == "paused"
+    closed = fixture_post(session_path, tokens[peer], "session-close", {"version": paused["version"], "action": "close"})
+    assert closed["status"] == "closed"
     notification_id = peer_data["notifications"][0]["id"]
     read_path = prefix + "/operations/notifications/" + notification_id + "/read"
     read = fixture_post(read_path, tokens[peer], "read-notification")

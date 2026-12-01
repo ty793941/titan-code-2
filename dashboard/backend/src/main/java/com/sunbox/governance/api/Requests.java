@@ -95,6 +95,10 @@ public final class Requests {
     public record Heartbeat(@NotNull @Positive Integer version,
             java.util.Map<String, Object> capabilities) implements Versioned {}
 
+    public record NodeLifecycle(@NotNull @Positive Integer version,
+            @NotNull @Pattern(regexp = "drain|enable|disable") String action,
+            @Size(max = 1000) String reason) implements Versioned {}
+
     public record RotateNodeCredential(@NotNull @Positive Integer version,
             @NotBlank @Pattern(regexp = "[A-Za-z0-9_-]{32,128}") String deviceToken) {}
 
@@ -116,6 +120,12 @@ public final class Requests {
             @Size(max = 64) String nodeId,
             @Size(max = 256) String externalSessionId,
             @Size(max = 1000) String recoverySummary) {}
+
+    public record SessionLifecycle(@NotNull @Positive Integer version,
+            @NotNull @Pattern(regexp = "pause|close") String action) implements Versioned {}
+
+    public record CancelTask(@NotNull @Positive Integer version,
+            @NotBlank @Size(max = 1000) String reason) implements Versioned {}
 
     public record CreateExecution(@NotNull @Positive Integer version,
             @Size(max = 64) String runtimeProviderId) implements Versioned {}

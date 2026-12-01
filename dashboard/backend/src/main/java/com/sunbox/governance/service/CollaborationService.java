@@ -159,6 +159,40 @@ public class CollaborationService {
         return publicNode(updated);
     }
 
+    public void requireNodeLifecycleManager(String actor, String projectId, String nodeId) {
+        var node = found(store.one("SELECT * FROM execution_node WHERE node_id = ? AND project_id = ? FOR UPDATE",
+                nodeId, projectId), "node_not_found", "未找到项目执行节点");
+        String role = store.role(projectId, actor);
+        if (!(Set.of("project_owner", "admin").contains(role) || actor.equals(node.get("member_id")))) {
+            throw new RuleViolation(403, "node_lifecycle_manager_required", "需要节点所属成员或项目管理员权限");
+        }
+    }
+
+    public Map<String, Object> changeNodeLifecycle(String actor, String projectId, String nodeId,
+            Requests.NodeLifecycle body) {
+        requireNodeLifecycleManager(actor, projectId, nodeId);
+        var node = store.one("SELECT * FROM execution_node WHERE node_id = ? AND project_id = ? FOR UPDATE",
+                nodeId, projectId);
+        checkVersion(node, body);
+        String action = body.action();
+        if ("disable".equals(action) && store.one("""
+                SELECT 1 FROM agent_execution WHERE node_id = ? AND status IN ('queued','running')
+                """, nodeId) != null) {
+            throw new RuleViolation(409, "node_has_active_execution", "节点存在活动执行，不能停用");
+        }
+        String status = switch (action) {
+            case "drain" -> "draining";
+            case "enable" -> "offline";
+            default -> "disabled";
+        };
+        var updated = store.one("""
+                UPDATE execution_node SET status = ?, version = version + 1, updated_at = now()
+                WHERE node_id = ? RETURNING *
+                """, status, nodeId);
+        audit(projectId, actor, nodeId, null, null, null, null, "node.lifecycle." + action);
+        return publicNode(updated);
+    }
+
     public Map<String, Object> registerAgent(String actor, Requests.RegisterAgent body) {
         requireProjectWrite(actor, body.projectId());
         if (body.nodeId() != null) {
@@ -247,6 +281,29 @@ public class CollaborationService {
         audit(text(agent, "project_id"), actor, nodeId, agentId, text(session, "task_id"),
                 sessionId, null, "session.resumed");
         return resumed;
+    }
+
+    public Map<String, Object> changeSessionLifecycle(String actor, String agentId, String sessionId,
+            Requests.SessionLifecycle body) {
+        var agent = ownedAgent(actor, agentId);
+        var session = session(agentId, sessionId);
+        checkVersion(session, body);
+        if (store.one("SELECT 1 FROM agent_execution WHERE session_id = ? AND status IN ('queued','running')",
+                sessionId) != null) {
+            throw new RuleViolation(409, "session_has_active_execution", "会话存在活动执行，不能改变生命周期");
+        }
+        String action = body.action();
+        String status = "pause".equals(action) ? "paused" : "closed";
+        if ("close".equals(action) && Set.of("closed", "completed").contains(session.get("status"))) {
+            throw new RuleViolation(409, "session_already_closed", "会话已经结束");
+        }
+        var updated = store.one("""
+                UPDATE agent_session SET status = ?, version = version + 1, updated_at = now()
+                WHERE session_id = ? RETURNING *
+                """, status, sessionId);
+        audit(text(agent, "project_id"), actor, text(session, "node_id"), agentId, text(session, "task_id"),
+                sessionId, null, "session." + action);
+        return updated;
     }
 
     public Map<String, Object> createExecution(String actor, String agentId, String sessionId, Requests.CreateExecution body) {

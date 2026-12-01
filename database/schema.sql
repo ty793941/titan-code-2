@@ -302,6 +302,17 @@ CREATE TABLE IF NOT EXISTS agent_session (
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
 );
+DO $migration$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_session_status_check'
+        AND conrelid = 'agent_session'::regclass) THEN
+        ALTER TABLE agent_session DROP CONSTRAINT agent_session_status_check;
+    END IF;
+    ALTER TABLE agent_session ADD CONSTRAINT agent_session_status_check CHECK
+        (status IN ('available','running','paused','interrupted','completed','failed','closed'));
+EXCEPTION WHEN duplicate_object THEN NULL;
+END;
+$migration$;
 CREATE INDEX IF NOT EXISTS agent_session_agent ON agent_session(agent_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS agent_execution (
