@@ -2,7 +2,7 @@ import { useState } from 'react'
 import type { Feed, Row, Scope } from './api'
 import { ActionForm, Feedback, useRead } from './StageOne'
 import type { Action } from './stageOneActions'
-import { createDelivery, deliveryActions, riskActions } from './stageThreeActions'
+import { createDelivery, deliveryActions, resolveReviewIssue, riskActions } from './stageThreeActions'
 
 type FeatureDeliveries = {
   deliveries: Row[]
@@ -16,6 +16,8 @@ type DeliveryDetail = Row & {
   risks: Row[]
   checks: { code: string; passed: boolean; detail: string }[]
   history: Row[]
+  ci_reports?: Row[]
+  review_issues?: Row[]
   commit?: { sha: string; subject: string; authored_at: string; files: string[] }
 }
 
@@ -29,6 +31,7 @@ const qualityLabels: Record<string, string> = { test: '独立测试', automation
 const gateLabels: Record<string, string> = {
   spec: '批准规范与一致性', tasks: '必交任务', bugs: '缺陷处置', git: '候选提交',
   baseline: '批准规范', spec_analysis: '规范一致性', task_results: '必交任务', git_candidate: '候选提交',
+  ci_report: 'CI 测试报告', review_issues: '审查问题',
   test: '独立测试', automation: '自动化测试', review: '独立审查', handoffs: '交接',
   materials: '交付材料', risks: '风险审批', candidate: '候选基线',
 }
@@ -100,6 +103,25 @@ function Review({ delivery, choose, refreshing }: { delivery: DeliveryDetail; ch
           <div className="stage-actions">
             {riskActions(delivery, row).map(action => <button key={action.label} disabled={refreshing} onClick={() => choose(action)}>{action.label}</button>)}
           </div>
+        </details>)}
+      </section>
+    </div>
+    <div className="stage3-evidence-grid">
+      <section>
+        <h3>CI 测试报告</h3>
+        {(delivery.ci_reports ?? []).map(row => <details key={String(row.run_id)}>
+          <summary>{viewText(row.run_id)} · {row.failures === 0 ? '通过' : '失败'}</summary>
+          <TextRows record={row} fields={[[ 'total', '用例总数' ], [ 'failures', '失败数量' ], [ 'recorded_at', '登记时间' ]]} />
+        </details>)}
+      </section>
+      <section>
+        <h3>审查问题</h3>
+        {(delivery.review_issues ?? []).map(row => <details key={String(row.issue_id)}>
+          <summary>{viewText(row.title)} · {row.status === 'resolved' ? '已复审' : '待解决'}</summary>
+          <TextRows record={row} fields={[[ 'detail', '问题说明' ], [ 'reviewer_member_id', '原审查人' ],
+            [ 'execution_id', '发现执行' ], [ 'resolution', '复审结论' ], [ 'resolution_execution_id', '复审执行' ]]} />
+          {Array.isArray(row.allowed_actions) && row.allowed_actions.includes('resolve') &&
+            <button type="button" disabled={refreshing} onClick={() => choose(resolveReviewIssue(delivery, row))}>登记复审结论</button>}
         </details>)}
       </section>
     </div>

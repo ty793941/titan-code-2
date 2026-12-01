@@ -1,8 +1,10 @@
 """通过 HTTP、Git 和已授权节点验证阶段 3 交付。"""
 import hashlib
+import base64
 import json
 import os
 import secrets
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,6 +17,11 @@ from stage2_collaboration_integration import get, git, git_commit
 
 class DeliveryScenario(Scenario):
     def setup_delivery(self):
+        self.ci_key = self.root / "ci-key.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "ED25519", "-out", str(self.ci_key)], check=True)
+        public_key = base64.b64encode(subprocess.check_output(
+            ["openssl", "pkey", "-in", str(self.ci_key), "-pubout", "-outform", "DER"])).decode()
+        sql(f"UPDATE repository SET ci_public_key='{public_key}' WHERE repository_id='{self.repo}'")
         git(self.work, "branch", "-M", "main")
         folder = self.work / "specs/discount"
         (folder / "spec.md").write_text("# 折扣规则\n## 验收\n- FR-001 正确计算金额\n", encoding="utf-8")
@@ -104,6 +111,13 @@ class DeliveryScenario(Scenario):
             "version": version, "candidate_sha": self.candidate, "summary": "折扣修复",
             "release_notes": "修复折扣金额", "test_plan": "验证金额为 90", "rollback_plan": "恢复前一版发布",
         }, status=201)
+
+    def ci_report(self, run_id, failures=0, commit=None):
+        report = self.root / "ci-payload"
+        report.write_text(f"titan-ci-v1\n{self.repo}\n{commit or self.candidate}\n{run_id}\n1\n{failures}\n", encoding="utf-8")
+        signature = subprocess.check_output(
+            ["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(self.ci_key), "-in", str(report)])
+        return {"run_id": run_id, "total": 1, "failures": failures, "signature": base64.b64encode(signature).decode()}
 
     def quality_execution(self, role, kind, base, label, approvals):
         task_id, handoff = self.prepare_task(role, "review" if kind == "review" else "testing", label)
@@ -200,6 +214,24 @@ def verify(scenario, approvals=None):
     evidence("tester", "automation", "automation-passed")
     evidence("tester", "test", "independent-test")
     ready = evidence("reviewer", "review", "independent-review")
+    original_review = next(row for row in ready["quality"] if row["kind"] == "review")
+    issue = action("review-issues", {"execution_id": original_review["execution_id"], "title": "边界说明",
+                   "detail": "复核当前候选金额", "severity": "minor"}, "reviewer")["review_issues"][0]
+    issue_path = f"review-issues/{issue['issue_id']}/resolve"
+    action(issue_path, {"execution_id": original_review["execution_id"], "resolution": "旧执行"}, "reviewer", 409)
+    assert action("ci-report", scenario.ci_report("old", commit=scenario.base), status=422)["detail"]["code"] == "invalid_ci_signature"
+    action("ci-report", scenario.ci_report("failed", failures=1))
+    assert {item["code"] for item in read()["checks"] if not item["passed"]} == {"risks", "ci_report", "review_issues"}
+    evidence("reviewer", "review", "review-issue-recheck")
+    latest_review = next(row for row in read()["quality"] if row["kind"] == "review")
+    action(issue_path, {"execution_id": latest_review["execution_id"], "resolution": "重新读取并核对候选金额"}, "reviewer")
+    ci_checkout = scenario.root / "ci-verification"
+    git(scenario.work, "worktree", "add", "-q", "--detach", str(ci_checkout), scenario.candidate)
+    ci_status = subprocess.run([os.sys.executable, "-c",
+                               "from pathlib import Path; assert Path('discount.txt').read_text().strip() == '90'"],
+                              cwd=ci_checkout, check=False).returncode
+    signed_report = scenario.ci_report("passed", failures=int(ci_status != 0))
+    ready = action("ci-report", signed_report)
     assert {item["code"] for item in ready["checks"] if not item["passed"]} == {"risks"}
     assert action("submit", status=409)["detail"]["code"] == "delivery_gate_blocked"
     ready = action(f"risk/{risk['risk_id']}/decision", {"decision": "approve", "reason": "执行缓解措施"}, "approver")
@@ -219,6 +251,7 @@ def verify(scenario, approvals=None):
     # 恢复同一候选的质量证据需新的送审记录及审批。
     new_candidate = scenario.candidate_record()
     new_path = "/deliveries/" + new_candidate["delivery_id"]
+    scenario.write(new_path + "/ci-report", {"version": new_candidate["version"], **signed_report})
     for row in reversed(ready["quality"]):
         scenario.write(new_path + "/quality", {
             "version": scenario.read(new_path)["version"], "kind": row["kind"], "execution_id": row["execution_id"],

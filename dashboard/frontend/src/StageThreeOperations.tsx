@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { api } from './api'
+import { api, post } from './api'
 import type { Feed, Row, Scope } from './api'
 import { Feedback, sourceText, useRead } from './StageOne'
 
@@ -71,6 +71,59 @@ const metrics = [
   ['failed_executions', '失败执行'], ['execution_failure_rate', '执行失败率'],
   ['average_execution_seconds', '平均执行用时'], ['cost_status', '执行成本数据'],
 ] as const
+
+type Team = { team_id: string; name: string; version: number; members: { member_id: string; display_name: string }[] }
+
+function Teams({ prefix, token, refresh }: { prefix: string; token: string; refresh: number }) {
+  const [changes, setChanges] = useState(0)
+  const [selected, setSelected] = useState<Team>()
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const path = prefix + '/teams'
+  const result = useRead<{ items: Team[]; allowed_actions: string[] }>(path, token, refresh + changes)
+  const canManage = result.data?.allowed_actions.includes('create')
+
+  async function save(form: HTMLFormElement) {
+    const data = new FormData(form)
+    const name = String(data.get('name')).trim()
+    const body = selected ? { name, version: selected.version, member_ids: String(data.get('members'))
+      .split(',').map(member => member.trim()).filter(Boolean) } : { name }
+    setError('')
+    setSaving(true)
+    try {
+      await post(selected ? path + '/' + encodeURIComponent(selected.team_id) : path, token, crypto.randomUUID(), body)
+      setSelected(undefined)
+      form.reset()
+      setChanges(value => value + 1)
+    } catch (failure) {
+      setError((failure as Error).message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <section className="stage3-query-result">
+    <h3>项目团队</h3>
+    {!result.data && <Feedback error={result.error} />}
+    {result.data?.items.length === 0 && <p className="muted">当前项目暂无团队。</p>}
+    {result.data?.items.map(team => <div className="stage-actions" key={team.team_id}>
+      <strong>{team.name}</strong>
+      <span>{team.members.map(member => member.display_name).join('、') || '暂无成员'}</span>
+      {canManage && <button type="button" disabled={saving} onClick={() => setSelected(team)}>编辑团队</button>}
+    </div>)}
+    {canManage && <form className="stage-actions" key={selected?.team_id ?? 'create'} onSubmit={event => {
+      event.preventDefault()
+      void save(event.currentTarget)
+    }}>
+      <label>团队名称<input name="name" maxLength={120} required defaultValue={selected?.name} /></label>
+      {selected && <label>成员 ID（逗号分隔）<input name="members"
+        defaultValue={selected.members.map(member => member.member_id).join(', ')} /></label>}
+      <button type="submit" disabled={saving}>{selected ? '保存团队' : '创建团队'}</button>
+      {selected && <button type="button" disabled={saving} onClick={() => setSelected(undefined)}>取消</button>}
+    </form>}
+    {error && <p role="alert" className="error">{error}</p>}
+  </section>
+}
 
 function metricText(key: string, value: unknown): string {
   if (key === 'cost_status') return value === 'unavailable' || !value ? '暂无' : String(value)
@@ -159,6 +212,7 @@ export function StageThreeOperations({ scope, open }: { scope: Scope; open: (rec
       </>}
     </section>}
     {!overview.data ? <Feedback error={overview.error} /> : <>
+      <Teams prefix={prefix} token={scope.token} refresh={refresh} />
       {query && <section className="stage3-query-result" aria-label="项目搜索结果">
         <h3>搜索结果</h3><Activities rows={overview.data.search} empty="当前项目暂无匹配记录。" open={open} />
       </section>}

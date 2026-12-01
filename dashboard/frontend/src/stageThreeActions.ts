@@ -41,6 +41,15 @@ export function deliveryActions(delivery: Row): Action[] {
       requiredText('description', '风险说明'), requiredText('mitigation', '缓解措施'),
     ],
   })
+  if (allowed.has('review_issue')) actions.push({
+    label: '登记审查问题', path: path + '/review-issues', payload,
+    fields: [
+      { name: 'execution_id', label: '审查执行 ID', max: 64, required: true },
+      { name: 'title', label: '问题标题', max: 200, required: true },
+      { name: 'severity', label: '严重程度', type: 'select', required: true, options: [['major', '严重'], ['minor', '一般']] },
+      requiredText('detail', '问题说明'),
+    ],
+  })
   if (allowed.has('submit')) actions.push({ label: '提交交付审批', path: path + '/submit', payload, fields: [] })
   if (allowed.has('approve')) actions.push({ label: '批准交付', path: path + '/approve', payload, fields: [] })
   if (allowed.has('reject')) actions.push({
@@ -58,4 +67,15 @@ export function riskActions(delivery: Row, risk: Row): Action[] {
     label: decision === 'approve' ? '批准风险接受' : '拒绝风险接受',
     path, payload: { version: delivery.version, decision }, fields: [requiredText('reason', '审批理由')],
   }))
+}
+
+export function resolveReviewIssue(delivery: Row, issue: Row): Action {
+  return {
+    label: '登记复审结论',
+    path: '/api/deliveries/' + encodeURIComponent(String(delivery.delivery_id))
+      + '/review-issues/' + encodeURIComponent(String(issue.issue_id)) + '/resolve',
+    payload: { version: delivery.version },
+    fields: [{ name: 'execution_id', label: '复审执行 ID', required: true, max: 64 },
+      requiredText('resolution', '复审结论')],
+  }
 }

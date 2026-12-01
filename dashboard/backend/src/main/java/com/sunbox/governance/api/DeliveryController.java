@@ -54,6 +54,43 @@ public class DeliveryController {
     public record Transition(@NotNull @Positive Integer version, @Size(max = 1000) String reason)
             implements Requests.Versioned {}
 
+    public record CiReport(@NotNull @Positive Integer version,
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9._-]{1,80}") String runId,
+            @NotNull @Positive Integer total, @NotNull @jakarta.validation.constraints.PositiveOrZero Integer failures,
+            @NotBlank @Pattern(regexp = "[A-Za-z0-9+/]{86}==") String signature) implements Requests.Versioned {}
+
+    public record ReviewIssue(@NotNull @Positive Integer version, @NotBlank @Size(max = 64) String executionId,
+            @NotBlank @Size(max = 200) String title, @NotBlank @Size(max = 4000) String detail,
+            @NotNull @Pattern(regexp = "major|minor") String severity) implements Requests.Versioned {}
+
+    public record ResolveIssue(@NotNull @Positive Integer version, @NotBlank @Size(max = 64) String executionId,
+            @NotBlank @Size(max = 4000) String resolution) implements Requests.Versioned {}
+
+    @PostMapping("/deliveries/{id}/ci-report")
+    Map<String, Object> ciReport(@PathVariable String id,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key, @Valid @RequestBody CiReport body) {
+        return writes.apply(auth, key, "delivery.ci:" + id, body,
+                actor -> deliveries.ciReport(actor, id, body), actor -> deliveries.requireAction(actor, id, "ci_report"));
+    }
+
+    @PostMapping("/deliveries/{id}/review-issues")
+    Map<String, Object> reviewIssue(@PathVariable String id,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key, @Valid @RequestBody ReviewIssue body) {
+        return writes.apply(auth, key, "delivery.review.issue:" + id, body,
+                actor -> deliveries.reviewIssue(actor, id, body), actor -> deliveries.requireAction(actor, id, "review_issue"));
+    }
+
+    @PostMapping("/deliveries/{id}/review-issues/{issueId}/resolve")
+    Map<String, Object> resolveIssue(@PathVariable String id, @PathVariable String issueId,
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestHeader(value = "Idempotency-Key", required = false) String key, @Valid @RequestBody ResolveIssue body) {
+        return writes.apply(auth, key, "delivery.review.resolve:" + id + ":" + issueId, body,
+                actor -> deliveries.resolveIssue(actor, id, issueId, body),
+                actor -> deliveries.requireAction(actor, id, "review_issue"));
+    }
+
     @GetMapping("/features/{featureId}/delivery")
     Map<String, Object> list(@PathVariable String featureId,
             @RequestHeader(value = "Authorization", required = false) String auth) {

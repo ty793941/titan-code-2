@@ -9,6 +9,7 @@ import java.util.Objects;
 import org.springframework.stereotype.Service;
 
 import static com.sunbox.governance.repository.Store.text;
+import static com.sunbox.governance.repository.Store.number;
 
 @Service
 class DeliveryGate {
@@ -123,6 +124,25 @@ class DeliveryGate {
         checks.add(new Check("bugs", bugsResolved, "Bug 须关闭且修复已纳入，或已取得此候选专用风险批准"));
         proof.add(bugs);
 
+        var issues = store.list("""
+                SELECT issue_id,status,resolution_execution_id FROM delivery_review_issue
+                WHERE feature_id = ? ORDER BY issue_id
+                """, featureId);
+        checks.add(new Check("review_issues", issues.stream().noneMatch(issue -> "open".equals(issue.get("status"))),
+                "Feature 的审查问题须经独立复审关闭"));
+        proof.add(issues);
+
+        String algorithmKey = ciKey(text(delivery, "repository_id"));
+        var ciReport = store.one("""
+                SELECT run_id,total,failures,signature FROM delivery_ci_report
+                WHERE delivery_id = ? ORDER BY recorded_at DESC,run_id DESC LIMIT 1
+                """, id);
+        boolean ciPassed = ciReport != null && number(ciReport, "failures") == 0
+                && CiReportSignature.valid(algorithmKey, text(delivery, "repository_id"), candidate,
+                        text(ciReport, "run_id"), number(ciReport, "total"), 0, text(ciReport, "signature"));
+        checks.add(new Check("ci_report", ciPassed, "候选须有可信 CI 运行签名及通过的测试报告"));
+        proof.add(ciReport);
+
         var quality = store.list("""
                 SELECT DISTINCT ON (q.kind) q.kind, q.quality_id, q.result, q.member_id, q.execution_id,
                     e.status AS execution_status, e.commit_sha, e.agent_id, e.session_id, q.worktree_id,
@@ -150,6 +170,11 @@ class DeliveryGate {
         }
         proof.add(quality);
         return new Result(List.copyOf(checks), Writes.digest(writes.json(proof)));
+    }
+
+    String ciKey(String repositoryId) {
+        return text(store.one("SELECT ci_public_key FROM repository WHERE repository_id = ? FOR SHARE", repositoryId),
+                "ci_public_key");
     }
 
     boolean independent(Map<String, Object> execution, Map<String, Object> delivery) {

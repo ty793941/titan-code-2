@@ -1,6 +1,9 @@
 package com.sunbox.governance.service;
 
 import com.sunbox.governance.api.DeliveryController.Candidate;
+import com.sunbox.governance.api.DeliveryController.CiReport;
+import com.sunbox.governance.api.DeliveryController.ReviewIssue;
+import com.sunbox.governance.api.DeliveryController.ResolveIssue;
 import com.sunbox.governance.api.DeliveryController.Decision;
 import com.sunbox.governance.api.DeliveryController.Quality;
 import com.sunbox.governance.api.DeliveryController.Risk;
@@ -120,35 +123,7 @@ public class DeliveryService {
 
     public Map<String, Object> quality(String actor, String id, Quality body) {
         var ctx = writable(actor, id, "quality", body, "draft");
-        String requiredRole = "review".equals(body.kind()) ? "reviewer" : "tester";
-        String taskType = "review".equals(body.kind()) ? "review" : "testing";
-        var evidence = store.one("""
-                SELECT e.agent_id, e.session_id, t.task_id, t.assignee_member_id AS member_id, w.worktree_id
-                FROM agent_execution e JOIN agent_session s ON s.session_id = e.session_id
-                JOIN task t ON t.task_id = e.task_id
-                JOIN agent a ON a.agent_id = e.agent_id AND a.agent_id = t.assigned_agent_id
-                JOIN task_execution_lease l ON l.execution_id = e.execution_id AND l.status = 'completed'
-                JOIN worktree w ON w.worktree_id = l.worktree_id AND w.task_id = t.task_id
-                    AND w.agent_id = e.agent_id AND w.node_id = e.node_id
-                WHERE e.execution_id = ? AND t.feature_id = ? AND t.spec_revision_id = ? AND t.task_type = ?
-                    AND t.assignee_member_id = ? AND a.member_id = ? AND a.project_id = ?
-                    AND a.role = ? AND a.status <> 'disabled' AND w.branch_name = 'HEAD'
-                    AND s.external_session_id IS NOT NULL AND s.agent_id = e.agent_id
-                    AND s.task_id = t.task_id AND s.node_id = e.node_id
-                    AND e.finished_at IS NOT NULL AND e.runtime_provider_id = 'opencode'
-                    AND e.status IN ('succeeded', 'failed') AND (? = 'failed' OR e.status = 'succeeded')
-                    AND e.commit_sha = ? AND w.base_commit = e.commit_sha AND w.head_commit = e.commit_sha
-                    AND EXISTS (SELECT 1 FROM handoff h WHERE h.task_id = t.task_id
-                        AND h.recipient_agent_id = e.agent_id AND h.responded_at IS NOT NULL
-                        AND h.status IN ('accepted','in_progress','completed'))
-                """, body.executionId(), ctx.featureId(), ctx.candidate().get("revision_id"), taskType,
-                actor, actor, ctx.project(), requiredRole, body.result(), ctx.candidate().get("candidate_sha"));
-        if (evidence == null) {
-            throw new RuleViolation(422, "quality_evidence_mismatch", "质量报告需要本人对应角色的同版独立已结束执行");
-        }
-        if (!gate.independent(evidence, ctx.candidate())) {
-            throw denied();
-        }
+        var evidence = qualityExecution(ctx, body.kind(), body.executionId(), body.result());
         String path = body.reportPath().strip();
         if (!validReportPath(path)) {
             throw new RuleViolation(422, "invalid_quality_report_path", "报告位置须为规范的工作区相对路径", "report_path");
@@ -168,6 +143,89 @@ public class DeliveryService {
         updateCandidate(ctx, "draft", null, null);
         audit(ctx, "delivery.quality_recorded", Map.of("quality_id", qualityId, "kind", body.kind(),
                 "execution_id", body.executionId(), "result", body.result()));
+        return view(context(actor, id));
+    }
+
+    private Map<String, Object> qualityExecution(Context ctx, String kind, String executionId, String result) {
+        String requiredRole = "review".equals(kind) ? "reviewer" : "tester";
+        String taskType = "review".equals(kind) ? "review" : "testing";
+        var evidence = store.one("""
+                SELECT e.agent_id, e.session_id, t.task_id, t.assignee_member_id AS member_id, w.worktree_id
+                FROM agent_execution e JOIN agent_session s ON s.session_id = e.session_id
+                JOIN task t ON t.task_id = e.task_id
+                JOIN agent a ON a.agent_id = e.agent_id AND a.agent_id = t.assigned_agent_id
+                JOIN task_execution_lease l ON l.execution_id = e.execution_id AND l.status = 'completed'
+                JOIN worktree w ON w.worktree_id = l.worktree_id AND w.task_id = t.task_id
+                    AND w.agent_id = e.agent_id AND w.node_id = e.node_id
+                WHERE e.execution_id = ? AND t.feature_id = ? AND t.spec_revision_id = ? AND t.task_type = ?
+                    AND t.assignee_member_id = ? AND a.member_id = ? AND a.project_id = ?
+                    AND a.role = ? AND a.status <> 'disabled' AND w.branch_name = 'HEAD'
+                    AND s.external_session_id IS NOT NULL AND s.agent_id = e.agent_id
+                    AND s.task_id = t.task_id AND s.node_id = e.node_id
+                    AND e.finished_at IS NOT NULL AND e.runtime_provider_id = 'opencode'
+                    AND e.status IN ('succeeded', 'failed') AND (? = 'failed' OR e.status = 'succeeded')
+                    AND e.commit_sha = ? AND w.base_commit = e.commit_sha AND w.head_commit = e.commit_sha
+                    AND EXISTS (SELECT 1 FROM handoff h WHERE h.task_id = t.task_id
+                        AND h.recipient_agent_id = e.agent_id AND h.responded_at IS NOT NULL
+                        AND h.status IN ('accepted','in_progress','completed'))
+                """, executionId, ctx.featureId(), ctx.candidate().get("revision_id"), taskType,
+                ctx.actor(), ctx.actor(), ctx.project(), requiredRole, result, ctx.candidate().get("candidate_sha"));
+        if (evidence == null) {
+            throw new RuleViolation(422, "quality_evidence_mismatch", "质量报告需要本人对应角色的同版独立已结束执行");
+        }
+        if (!gate.independent(evidence, ctx.candidate())) {
+            throw denied();
+        }
+        return evidence;
+    }
+
+    public Map<String, Object> ciReport(String actor, String id, CiReport body) {
+        var ctx = writable(actor, id, "ci_report", body, "draft");
+        String repository = text(ctx.candidate(), "repository_id");
+        if (!CiReportSignature.valid(gate.ciKey(repository), repository, text(ctx.candidate(), "candidate_sha"),
+                body.runId(), body.total(), body.failures(), body.signature())) {
+            throw new RuleViolation(422, "invalid_ci_signature", "CI 报告签名、仓库或候选提交无法验证");
+        }
+        if (store.update("""
+                INSERT INTO delivery_ci_report(delivery_id,run_id,total,failures,signature,submitted_by)
+                VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING
+                """, id, body.runId(), body.total(), body.failures(), body.signature(), actor) == 0) {
+            throw conflict("ci_run_already_recorded", "该 CI 运行已登记");
+        }
+        updateCandidate(ctx, "draft", null, null);
+        audit(ctx, "delivery.ci_report_recorded", Map.of("run_id", body.runId(), "failures", body.failures()));
+        return view(context(actor, id));
+    }
+
+    public Map<String, Object> reviewIssue(String actor, String id, ReviewIssue body) {
+        var ctx = writable(actor, id, "review_issue", body, "draft");
+        qualityExecution(ctx, "review", body.executionId(), "passed");
+        String issueId = "REVIEW-" + randomId();
+        store.execute("""
+                INSERT INTO delivery_review_issue(issue_id,feature_id,delivery_id,execution_id,reviewer_member_id,
+                    title,detail,severity) VALUES (?,?,?,?,?,?,?,?)
+                """, issueId, ctx.featureId(), id, body.executionId(), actor, body.title().strip(),
+                body.detail().strip(), body.severity());
+        updateCandidate(ctx, "draft", null, null);
+        audit(ctx, "delivery.review_issue_opened", Map.of("issue_id", issueId, "execution_id", body.executionId()));
+        return view(context(actor, id));
+    }
+
+    public Map<String, Object> resolveIssue(String actor, String id, String issueId, ResolveIssue body) {
+        var ctx = writable(actor, id, "review_issue", body, "draft");
+        qualityExecution(ctx, "review", body.executionId(), "passed");
+        if (store.update("""
+                UPDATE delivery_review_issue i SET status = 'resolved', resolution = ?, resolution_execution_id = ?,
+                    resolved_at = now()
+                WHERE i.feature_id = ? AND i.issue_id = ? AND i.status = 'open' AND i.reviewer_member_id = ?
+                    AND EXISTS (SELECT 1 FROM agent_execution first, agent_execution latest
+                        WHERE first.execution_id = i.execution_id AND latest.execution_id = ?
+                            AND latest.started_at > i.created_at AND latest.execution_id <> first.execution_id)
+                """, body.resolution().strip(), body.executionId(), ctx.featureId(), issueId, actor, body.executionId()) == 0) {
+            throw conflict("review_resolution_requires_retest", "原审查成员须提供问题登记后的独立复审执行");
+        }
+        updateCandidate(ctx, "draft", null, null);
+        audit(ctx, "delivery.review_issue_resolved", Map.of("issue_id", issueId, "execution_id", body.executionId()));
         return view(context(actor, id));
     }
 
@@ -304,6 +362,11 @@ public class DeliveryService {
                             Map.of("member_id", ctx.actor()), ctx.candidate());
             case "integrate" -> Set.of("project_owner", "admin").contains(ctx.role());
             case "quality" -> true;
+            case "ci_report" -> ctx.owner() || Set.of("project_owner", "admin").contains(ctx.role());
+            case "review_issue" -> store.one("""
+                    SELECT 1 FROM agent WHERE project_id = ? AND member_id = ?
+                        AND role = 'reviewer' AND status <> 'disabled'
+                    """, ctx.project(), ctx.actor()) != null;
             default -> false;
         };
         if (!allowed) {
@@ -320,7 +383,7 @@ public class DeliveryService {
         var actions = new ArrayList<String>();
         if (active) {
             for (String action : switch (ctx.status()) {
-                case "draft" -> List.of("quality", "risk", "submit");
+                case "draft" -> List.of("quality", "risk", "submit", "ci_report", "review_issue");
                 case "submitted" -> List.of("approve", "reject");
                 case "approved" -> List.of("integrate");
                 default -> List.<String>of();
@@ -343,6 +406,19 @@ public class DeliveryService {
             risk.put("allowed_actions", decision ? List.of("approve", "reject") : List.of());
         }
         delivery.put("risks", risks);
+        delivery.put("ci_reports", store.list("""
+                SELECT run_id,total,failures,submitted_by,recorded_at FROM delivery_ci_report WHERE delivery_id = ?
+                ORDER BY recorded_at DESC,run_id DESC
+                """, ctx.id()));
+        var reviewIssues = store.list("""
+                SELECT * FROM delivery_review_issue WHERE feature_id = ? ORDER BY created_at DESC,issue_id
+                """, ctx.featureId());
+        for (var issue : reviewIssues) {
+            boolean canResolve = actions.contains("review_issue") && "open".equals(issue.get("status"))
+                    && ctx.actor().equals(issue.get("reviewer_member_id"));
+            issue.put("allowed_actions", canResolve ? List.of("resolve") : List.of());
+        }
+        delivery.put("review_issues", reviewIssues);
         delivery.put("history", store.list("""
                 SELECT event_id, actor_member_id, event_type, occurred_at, data::text
                 FROM delivery_audit_event WHERE delivery_id = ? ORDER BY event_id DESC LIMIT 100

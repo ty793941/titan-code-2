@@ -94,20 +94,35 @@ def main():
     unread = expect(get(prefix + "/operations", tokens[peer], unread_only="true"), 200)
     assert notification_id not in {item["id"] for item in unread["notifications"]}
     fixture_sql(f"UPDATE feature_audit_event SET data = '{{}}' WHERE feature_id = '{feature}';", expected_failure=True)
+    teams = prefix + "/teams"
+    assert expect(get(teams, tokens[peer]), 200)["allowed_actions"] == []
+    expect(get(teams, tokens[outsider]), 404)
+    fixture_post(teams, tokens[peer], "team-denied", {"name": "测试团队"}, 403)
+    team = fixture_post(teams, tokens[owner], "team-create", {"name": "测试团队"}, 201)
+    assert fixture_post(teams, tokens[owner], "team-create", {"name": "测试团队"}, 201) == team
+    team_path = teams + "/" + team["team_id"]
+    fixture_post(team_path, tokens[owner], "invalid-member", {
+        "name": team["name"], "version": team["version"], "member_ids": [outsider],
+    }, 422)
+    updated = fixture_post(team_path, tokens[owner], "team-update", {
+        "name": "独立测试团队", "version": team["version"], "member_ids": [peer],
+    })
+    assert updated["members"][0]["member_id"] == peer
+    assert expect(get(teams, tokens[peer]), 200)["items"][0]["name"] == "独立测试团队"
     print("阶段 3 运营通过。已核对项目隔离、审计可见范围、告警脱敏与只读助手。")
 
 
-def fixture_post(path, token, key):
+def fixture_post(path, token, key, body=None, status=200):
     request = Request(os.getenv("STAGE3_TEST_API_URL", API_URL) + path,
-                      data=b"{}", headers={"Authorization": f"Bearer {token}",
+                      data=json.dumps(body or {}).encode(), headers={"Authorization": f"Bearer {token}",
                                               "Content-Type": "application/json",
                                               "Idempotency-Key": key})
     try:
         with HTTP.open(request, timeout=15) as response:
-            return expect((response.status, json.load(response)), 200)
+            return expect((response.status, json.load(response)), status)
     except HTTPError as error:
         with error:
-            return expect((error.code, json.load(error)), 200)
+            return expect((error.code, json.load(error)), status)
 
 
 def fixture_sql(statement, expected_failure=False):

@@ -576,4 +576,54 @@ BEGIN
 END;
 $migration$;
 
+-- 质量报告签名公钥由部署管理员按仓库登记。
+ALTER TABLE repository ADD COLUMN IF NOT EXISTS ci_public_key text;
+
+CREATE TABLE IF NOT EXISTS delivery_ci_report (
+    delivery_id varchar(64) NOT NULL REFERENCES delivery_candidate(delivery_id),
+    run_id varchar(80) NOT NULL,
+    total integer NOT NULL CHECK (total > 0),
+    failures integer NOT NULL CHECK (failures >= 0 AND failures <= total),
+    signature varchar(88) NOT NULL,
+    submitted_by varchar(64) NOT NULL REFERENCES member(member_id),
+    recorded_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (delivery_id, run_id)
+);
+
+CREATE TABLE IF NOT EXISTS delivery_review_issue (
+    issue_id varchar(64) PRIMARY KEY,
+    feature_id varchar(64) NOT NULL REFERENCES feature(feature_id),
+    delivery_id varchar(64) NOT NULL REFERENCES delivery_candidate(delivery_id),
+    execution_id varchar(64) NOT NULL REFERENCES agent_execution(execution_id),
+    reviewer_member_id varchar(64) NOT NULL REFERENCES member(member_id),
+    title varchar(200) NOT NULL,
+    detail text NOT NULL,
+    severity varchar(12) NOT NULL CHECK (severity IN ('major','minor')),
+    status varchar(12) NOT NULL DEFAULT 'open' CHECK (status IN ('open','resolved')),
+    resolution text,
+    resolution_execution_id varchar(64) REFERENCES agent_execution(execution_id),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    resolved_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS delivery_review_issue_feature ON delivery_review_issue(feature_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS project_team (
+    team_id varchar(64) PRIMARY KEY,
+    project_id varchar(64) NOT NULL REFERENCES project(project_id),
+    name varchar(120) NOT NULL,
+    version integer NOT NULL DEFAULT 1 CHECK (version > 0),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (project_id, team_id),
+    UNIQUE (project_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS project_team_member (
+    project_id varchar(64) NOT NULL,
+    team_id varchar(64) NOT NULL,
+    member_id varchar(64) NOT NULL,
+    PRIMARY KEY (project_id, team_id, member_id),
+    FOREIGN KEY (project_id, team_id) REFERENCES project_team(project_id, team_id),
+    FOREIGN KEY (project_id, member_id) REFERENCES project_member(project_id, member_id)
+);
+
 COMMIT;
