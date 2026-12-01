@@ -47,3 +47,21 @@ python3 tests/stage2_collaboration_integration.py
 ```
 
 在第二条命令中加上 `STAGE2_EDIT_MODEL_PORT=11444` 可启用实际写入工具的回归。编辑端口使用支持工具调用的本地 OpenAI 兼容服务，本次使用 llama.cpp 的 `--jinja` 模式。回归仅授权修复会话修改测试 Worktree 中的 `discount.txt`，复测会话只读取计算输入，验收脚本核对工具调用及 Git 差异后提交证据。
+
+### Agent 发起的两轮 Bug 闭环
+
+中心使用当前代码部署到隔离 Compose 项目。节点使用 JDK 21 和 Maven 构建的同版后端 JAR。以下命令由测试程序准备人工交接、节点批准和隔离仓库，并核对 OpenCode 会话、Git 证据引用和中心业务状态。
+
+```sh
+mvn -f dashboard/backend/pom.xml package
+
+STAGE2_TEST_API_URL=http://127.0.0.1:18480 \
+STAGE2_TEST_DB_CONTAINER=titan-stage2-agent-bug-db-1 \
+STAGE2_NODE_JAR=dashboard/backend/target/agent-governance-0.1.0-SNAPSHOT.jar \
+STAGE2_OPENCODE_BIN=/path/to/opencode \
+STAGE2_EDIT_MODEL_PORT=11445 \
+STAGE2_MODEL_ID=titan-qwen-3b \
+python3 tests/stage2_agent_bug_integration.py
+```
+
+模型端口指向支持工具调用的本地兼容服务。只验证设备接口时，使用相同中心和数据库配置运行该脚本，省略 `STAGE2_NODE_JAR` 及模型参数。

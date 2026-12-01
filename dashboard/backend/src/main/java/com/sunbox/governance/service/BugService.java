@@ -1,6 +1,7 @@
 package com.sunbox.governance.service;
 
 import com.sunbox.governance.api.Requests;
+import com.sunbox.governance.api.NodeExecutionController.BugResult;
 import com.sunbox.governance.repository.Store;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -36,6 +37,11 @@ public class BugService {
     }
 
     public Map<String, Object> create(String actor, String featureId, Requests.CreateBug body) {
+        return create(actor, featureId, body, null, null);
+    }
+
+    private Map<String, Object> create(String actor, String featureId, Requests.CreateBug body,
+            String taskId, String executionId) {
         var feature = features.lockedFeature(actor, featureId);
         String project = text(feature, "project_id");
         requireRole(actor, body.testerAgentId(), project, "tester");
@@ -65,9 +71,9 @@ public class BugService {
         var iteration = dispatchFix(actor, feature, bug, developer, 1);
         for (String content : body.evidence()) {
             evidence(bugId, text(iteration, "iteration_id"), "reproduction", actor, body.testerAgentId(),
-                    null, body.testedCommitSha(), content, null);
+                    executionId, body.testedCommitSha(), content, null);
         }
-        audit(project, actor, bugId, null, null, "bug.created");
+        audit(project, actor, bugId, taskId, executionId, "bug.created");
         return bug;
     }
 
@@ -168,6 +174,11 @@ public class BugService {
     }
 
     public Map<String, Object> close(String actor, String bugId, Requests.Version body) {
+        return close(actor, bugId, body, null, null);
+    }
+
+    private Map<String, Object> close(String actor, String bugId, Requests.Version body, String taskId,
+            String executionId) {
         var bug = readableBug(actor, bugId, true);
         authorizeClose(actor, bugId);
         checkVersion(bug, body);
@@ -191,8 +202,86 @@ public class BugService {
         mirror.commit(features.requireRepository(feature), text(proof, "commit_sha"));
         store.execute("UPDATE issue_iteration SET status = 'CLOSED', updated_at = now() WHERE iteration_id = ?",
                 proof.get("iteration_id"));
-        audit(text(bug, "project_id"), actor, bugId, null, null, "bug.closed");
+        audit(text(bug, "project_id"), actor, bugId, taskId, executionId, "bug.closed");
         return bugState(bugId, "CLOSED", number(bug, "current_iteration"));
+    }
+
+    Map<String, Object> lockAgentIteration(String taskId) {
+        return store.one("""
+                SELECT b.bug_id, b.version, b.feature_id, b.expected_result, i.iteration_id,
+                    i.fix_task_id, i.retest_task_id, i.developer_agent_id, i.tester_agent_id,
+                    COALESCE(previous.commit_sha, b.tested_commit_sha) AS fix_base_commit
+                FROM issue_iteration i JOIN bug b ON b.bug_id = i.bug_id
+                LEFT JOIN issue_iteration previous ON previous.bug_id = b.bug_id
+                    AND previous.iteration_no = i.iteration_no - 1
+                WHERE i.fix_task_id = ? OR i.retest_task_id = ?
+                FOR UPDATE OF b
+                """, taskId, taskId);
+    }
+
+    String applyAgentResult(String actor, Map<String, Object> task, Map<String, Object> execution,
+            Map<String, Object> iteration, BugResult result, String baseCommit) {
+        String taskId = text(task, "task_id");
+        String executionId = text(execution, "execution_id");
+        String agentId = text(execution, "agent_id");
+        String commit = text(execution, "commit_sha");
+        String featureId = text(task, "feature_id");
+        if ("report".equals(result.action())) {
+            if (!"testing".equals(task.get("task_type")) || iteration != null) {
+                throw invalidAgentTask();
+            }
+            var report = result.report();
+            if (report.actualResult().strip().equals(report.expectedResult().strip())) {
+                throw new RuleViolation(422, "bug_result_matches_expectation", "建单需要预期与实际结果不同");
+            }
+            var bug = create(actor, featureId, new Requests.CreateBug(report.title(), report.reproductionSteps(),
+                    null, report.expectedResult().strip(), report.actualResult().strip(), null, commit, agentId,
+                    List.of(report.evidence())), taskId, executionId);
+            tasks.completeAgentTask(actor, taskId);
+            return text(bug, "bug_id");
+        }
+        if (iteration == null || !featureId.equals(iteration.get("feature_id"))) {
+            throw invalidAgentTask();
+        }
+        String bugId = text(iteration, "bug_id");
+        String iterationId = text(iteration, "iteration_id");
+        int version = number(iteration, "version");
+        if ("fix".equals(result.action())) {
+            if (!"bug_fix".equals(task.get("task_type")) || !taskId.equals(iteration.get("fix_task_id"))
+                    || !agentId.equals(iteration.get("developer_agent_id"))) {
+                throw invalidAgentTask();
+            }
+            if (!baseCommit.equals(iteration.get("fix_base_commit"))) {
+                throw new RuleViolation(422, "wrong_fix_base", "修复基准须绑定建单提交或上轮修复提交", "commit_sha");
+            }
+            var feature = features.lockedFeature(actor, featureId);
+            mirror.requirePublishedChange(features.requireRepository(feature), baseCommit, commit, executionId);
+            var fix = result.fix();
+            submitFix(actor, bugId, iterationId, new Requests.SubmitFix(version, executionId, commit,
+                    fix.rootCause(), fix.fixSummary(), fix.developerTestResult()));
+        } else {
+            if (!"testing".equals(task.get("task_type")) || !taskId.equals(iteration.get("retest_task_id"))
+                    || !agentId.equals(iteration.get("tester_agent_id"))) {
+                throw invalidAgentTask();
+            }
+            String expected = text(iteration, "expected_result");
+            if (expected == null || expected.isBlank()) {
+                throw new RuleViolation(409, "bug_expectation_required", "自动复测需要建单时登记预期结果");
+            }
+            String actual = result.retest().actualResult().strip();
+            boolean passed = expected.strip().equals(actual);
+            String comparison = "预期：" + expected.strip() + "\n实际：" + actual;
+            var bug = submitRetest(actor, bugId, iterationId, new Requests.SubmitRetest(version, executionId,
+                    passed, commit, comparison, passed ? null : "实际结果与建单预期不一致"));
+            if (passed && result.retest().closeRequested()) {
+                close(actor, bugId, new Requests.Version(number(bug, "version")), taskId, executionId);
+            }
+        }
+        return bugId;
+    }
+
+    private RuleViolation invalidAgentTask() {
+        return new RuleViolation(403, "bug_action_not_allowed", "当前任务和 Agent 无权提交该 Bug 动作");
     }
 
     public Map<String, Object> detail(String actor, String bugId) {
@@ -293,9 +382,11 @@ public class BugService {
 
     private void audit(String projectId, String actor, String bugId, String taskId, String executionId, String type) {
         store.execute("""
-                INSERT INTO collaboration_audit_event(project_id, actor_member_id, bug_id, task_id, execution_id, event_type)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """, projectId, actor, bugId, taskId, executionId, type);
+                INSERT INTO collaboration_audit_event(project_id, actor_member_id, bug_id, task_id, execution_id,
+                    node_id, agent_id, session_id, event_type)
+                SELECT ?, ?, ?, ?, e.execution_id, e.node_id, e.agent_id, e.session_id, ?
+                FROM (SELECT 1) AS audit LEFT JOIN agent_execution e ON e.execution_id = ?
+                """, projectId, actor, bugId, taskId, type, executionId);
     }
 
     private void evidence(String bugId, String iterationId, String type, String actor, String agent, String execution,

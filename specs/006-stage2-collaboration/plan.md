@@ -17,7 +17,9 @@
 
 ### 中心协作与数据库
 
-新增 Agent、节点、运行时、Session、Execution、事件、Worktree、交接超时、调度重试、Bug、IssueIteration 和 Bug 证据表。状态变更使用版本字段和事务。Bug 关闭由测试复测结论和负责人权限共同决定。
+新增 Agent、节点、运行时、Session、Execution、事件、Worktree、交接超时、调度重试、Bug、IssueIteration 和 Bug 证据表。状态变更使用版本字段和事务。Bug 关闭须由原测试 Agent 在复测通过后发起。
+
+节点派发批准文件可选择启用 `report`、`fix` 或 `retest`。节点解析当前 OpenCode 回复的结构化操作，使用本地批准与 Git 工作区确定授权范围。修复节点把工作区变更提交到配置的本地证据仓库，每次执行使用独立引用。中心读取同一仓库的只读视图，核对 Git 对象和任务基准。租约结束、Bug 状态变化和审计证据使用同一事务与幂等键。交接接收、派发发布和本地批准沿用现有入口。
 
 ### 一致性分析
 

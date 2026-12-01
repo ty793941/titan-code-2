@@ -40,6 +40,40 @@ public final class WorktreeValidator {
         return git(worktree, "rev-parse", "--verify", "HEAD");
     }
 
+    public boolean clean(Path worktree) throws IOException, InterruptedException {
+        return git(worktree, "status", "--porcelain", "--untracked-files=all").isEmpty();
+    }
+
+    public String publishFix(Binding binding, Path worktree, Path evidenceRepo, String executionId)
+            throws IOException, InterruptedException {
+        Path mirror = evidenceRepo.toRealPath();
+        if (!"true".equals(git(mirror, "rev-parse", "--is-bare-repository"))) {
+            throw new IllegalArgumentException("Bug 证据仓库必须是本地裸仓库");
+        }
+        if (!executionId.matches("[A-Za-z0-9_-]{1,64}") || !worktree.equals(validate(binding))
+                || "HEAD".equals(binding.branch())) {
+            throw new IllegalArgumentException("修复执行或工作区不符合节点授权");
+        }
+        String sha = head(worktree);
+        if (binding.baseCommit().equals(sha)) {
+            if (clean(worktree)) {
+                throw new IllegalArgumentException("修复执行没有工作区变更");
+            }
+            git(worktree, "-c", "core.hooksPath=/dev/null", "add", "--all");
+            git(worktree, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                    "-c", "user.name=Titan Agent Node", "-c", "user.email=agent-node@titan.invalid",
+                    "commit", "-m", "Agent 提交 Bug 修复 " + executionId);
+            sha = head(worktree);
+        }
+        if (!clean(worktree) || !("%s %s".formatted(sha, binding.baseCommit()))
+                .equals(git(worktree, "rev-list", "--parents", "-n", "1", sha))) {
+            throw new IllegalArgumentException("修复工作区须包含基于派发提交的单个修复提交");
+        }
+        git(worktree, "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always",
+                "push", "--quiet", "--", mirror.toString(), sha + ":refs/titan/bug-fixes/" + executionId);
+        return sha;
+    }
+
     private Path commonDirectory(Path worktree) throws IOException, InterruptedException {
         return Path.of(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")).toRealPath();
     }

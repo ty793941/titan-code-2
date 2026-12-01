@@ -1,8 +1,12 @@
 package com.sunbox.governance.runtime;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sunbox.governance.api.NodeExecutionController.BugResult;
 import jakarta.annotation.PreDestroy;
+import jakarta.validation.Validator;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -31,13 +35,15 @@ public class LocalExecutionNode implements ApplicationRunner {
     private static final Logger LOGGER = LoggerFactory.getLogger(LocalExecutionNode.class);
     private final Environment env;
     private final ObjectMapper json;
+    private final Validator validator;
     private final WorktreeValidator worktrees = new WorktreeValidator();
     private final java.util.concurrent.ScheduledExecutorService workers = Executors.newScheduledThreadPool(2);
     private DispatchWorkers dispatchWorkers;
 
-    public LocalExecutionNode(Environment env, ObjectMapper json) {
+    public LocalExecutionNode(Environment env, ObjectMapper json, Validator validator) {
         this.env = env;
         this.json = json;
+        this.validator = validator;
     }
 
     @Override
@@ -186,6 +192,11 @@ public class LocalExecutionNode implements ApplicationRunner {
                 throw new IllegalArgumentException("任务工作区与节点预留目录不一致");
             }
             String prompt = Files.readString(Path.of(field(task, "prompt_file")));
+            String bugAction = reservedWorktree == null ? "" : task.path("bug_action").asText("");
+            Path evidenceRepo = "fix".equals(bugAction) ? Path.of(required("BUG_EVIDENCE_REPOSITORY")) : null;
+            if (!bugAction.isEmpty()) {
+                prompt += bugInstructions(bugAction);
+            }
             while (!Thread.currentThread().isInterrupted()) {
                 if (!worktree.equals(validateWorktree(binding))) {
                     throw new IllegalArgumentException("任务工作区在领取前发生变化");
@@ -201,7 +212,7 @@ public class LocalExecutionNode implements ApplicationRunner {
                 String outcome = state.path("execution_status").asText();
                 if ("active".equals(state.path("status").asText())) {
                     outcome = executeAttempt(center, runtime, spool, task, binding, worktree, prompt,
-                            taskId, executionId, lease, state);
+                            taskId, executionId, lease, state, bugAction, evidenceRepo);
                 }
                 if (!"failed".equals(outcome)) {
                     return;
@@ -224,12 +235,20 @@ public class LocalExecutionNode implements ApplicationRunner {
 
     private String executeAttempt(NodeCenterClient center, AgentRuntime runtime, EventSpool spool, JsonNode task,
             WorktreeValidator.Binding binding, Path worktree, String prompt, String taskId, String executionId,
-            String lease, JsonNode state) throws IOException, InterruptedException {
+            String lease, JsonNode state, String bugAction, Path evidenceRepo)
+            throws IOException, InterruptedException {
         int version = state.path("version").asInt();
         if (!state.path("fresh").asBoolean()) {
             throw new IOException("已过期租约需要确认原执行已停止");
         }
         String externalId = state.path("external_session_id").asText(null);
+        if (!bugAction.isEmpty() && externalId == null
+                && (!worktrees.clean(worktree) || !binding.baseCommit().equals(worktrees.head(worktree)))) {
+            var body = Map.<String, Object>of("version", version, "status", "failed", "reason", "invalid_bug_result");
+            spool.append(executionId, "execution.failed", Map.of());
+            finish(center, taskId, lease, body);
+            return "failed";
+        }
         var session = externalId == null ? runtime.createSession(worktree, taskId)
                 : runtime.resumeSession(worktree, externalId);
         center.leaseAction(taskId, lease, "session", "session-" + version,
@@ -240,6 +259,7 @@ public class LocalExecutionNode implements ApplicationRunner {
         spool.append(executionId, "execution.started", Map.of());
         String status;
         String reason = null;
+        JsonNode reply = null;
         try (var sse = Executors.newVirtualThreadPerTaskExecutor(); var stream = runtime.subscribe(session)) {
             var messages = runtime.messages(session);
             if (!sent(messages, messageId)) {
@@ -249,9 +269,11 @@ public class LocalExecutionNode implements ApplicationRunner {
             Instant deadline = Instant.now().plus(Duration.ofMinutes(5));
             Instant renewAt = Instant.now().plusSeconds(25);
             while (true) {
-                var result = result(runtime.messages(session), messageId);
-                if (result != null) {
-                    status = result;
+                reply = completedReply(runtime.messages(session), messageId);
+                if (reply != null) {
+                    var error = reply.path("info").path("error");
+                    status = error.isMissingNode() || error.isNull() ? "succeeded"
+                            : "MessageAbortedError".equals(error.path("name").asText()) ? "interrupted" : "failed";
                     if ("failed".equals(status)) {
                         reason = "runtime_error";
                     }
@@ -302,14 +324,47 @@ public class LocalExecutionNode implements ApplicationRunner {
             body.put("reason", reason);
         }
         if ("succeeded".equals(status)) {
-            worktrees.validate(binding);
-            String commit = worktrees.head(worktree);
-            if (!commit.equals(binding.baseCommit()) || "HEAD".equals(binding.branch())) {
-                body.put("commit_sha", commit);
+            if (bugAction.isEmpty()) {
+                worktrees.validate(binding);
+                String commit = worktrees.head(worktree);
+                if (!commit.equals(binding.baseCommit()) || "HEAD".equals(binding.branch())) {
+                    body.put("commit_sha", commit);
+                }
+            } else {
+                try {
+                    var result = bugResult(reply, bugAction);
+                    String commit = worktrees.head(validateWorktree(binding));
+                    if ("fix".equals(bugAction)) {
+                        commit = worktrees.publishFix(binding, worktree, evidenceRepo, executionId);
+                    } else if (!binding.baseCommit().equals(commit) || !worktrees.clean(worktree)) {
+                        throw new IllegalArgumentException("只读执行后的工作区必须与派发基准一致");
+                    }
+                    body.put("commit_sha", commit);
+                    body.put("bug_result", result);
+                } catch (JsonProcessingException | IllegalArgumentException error) {
+                    status = "failed";
+                    body.put("status", status);
+                    body.put("reason", "invalid_bug_result");
+                }
             }
         }
-        spool.append(executionId, "execution." + status, Map.of());
-        finish(center, taskId, lease, body);
+        if (body.containsKey("bug_result")) {
+            try {
+                finish(center, taskId, lease, body);
+            } catch (NodeCenterClient.CenterFailure error) {
+                if (!error.resultRejected()) {
+                    throw error;
+                }
+                LOGGER.warn("node_bug_result_rejected execution_id={} detail={}", executionId, error.getMessage());
+                status = "failed";
+                finish(center, taskId, lease,
+                        Map.of("version", version, "status", status, "reason", "bug_result_rejected"));
+            }
+            spool.append(executionId, "execution." + status, Map.of());
+        } else {
+            spool.append(executionId, "execution." + status, Map.of());
+            finish(center, taskId, lease, body);
+        }
         return status;
     }
 
@@ -350,7 +405,7 @@ public class LocalExecutionNode implements ApplicationRunner {
         return false;
     }
 
-    private String result(JsonNode messages, String messageId) {
+    private JsonNode completedReply(JsonNode messages, String messageId) {
         for (var message : messages) {
             var info = message.path("info");
             if (!"assistant".equals(info.path("role").asText())
@@ -358,17 +413,52 @@ public class LocalExecutionNode implements ApplicationRunner {
                 continue;
             }
             var error = info.path("error");
-            if ("MessageAbortedError".equals(error.path("name").asText())) {
-                return "interrupted";
-            }
             if (!error.isMissingNode() && !error.isNull()) {
-                return "failed";
+                return message;
             }
             if (info.path("time").path("completed").isNumber() && "stop".equals(info.path("finish").asText())) {
-                return "succeeded";
+                return message;
             }
         }
         return null;
+    }
+
+    private String bugInstructions(String action) {
+        return "\n\nAfter the task, reply with only the requested JSON object. Use these keys:\n" + switch (action) {
+            case "report" -> """
+                    {"report":{"title":"summary","reproduction_steps":"steps","expected_result":"expected value","actual_result":"observed value","evidence":"what you observed"}}
+                    """;
+            case "fix" -> """
+                    {"fix":{"root_cause":"cause","fix_summary":"changes made","developer_test_result":"checks performed"}}
+                    """;
+            case "retest" -> """
+                    {"retest":{"actual_result":"observed value","close_requested":true}}
+                    Set close_requested to true only when you request closure after a passing retest.
+                    """;
+            default -> throw new IllegalArgumentException("未知 Bug 动作");
+        };
+    }
+
+    private BugResult bugResult(JsonNode reply, String action) throws JsonProcessingException {
+        var answer = new StringBuilder();
+        for (var part : reply.path("parts")) {
+            if ("text".equals(part.path("type").asText())) {
+                answer.append(part.path("text").asText());
+            }
+        }
+        String response = answer.toString().strip();
+        if (response.startsWith("```json") && response.endsWith("```")) {
+            response = response.substring(7, response.length() - 3).strip();
+        }
+        if (response.length() > 32_768) {
+            throw new IllegalArgumentException("Bug 结果超过大小限制");
+        }
+        var result = json.readerFor(BugResult.class)
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).<BugResult>readValue(response);
+        if (result == null || !action.equals(result.action()) || !validator.validate(result).isEmpty()) {
+            throw new IllegalArgumentException("Bug 结果与节点授权动作或字段约束不符");
+        }
+        return result;
     }
 
     private void record(EventSpool spool, String executionId, AgentRuntime.Event event) throws IOException {

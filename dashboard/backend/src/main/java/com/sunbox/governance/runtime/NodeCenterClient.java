@@ -141,5 +141,9 @@ final class NodeCenterClient {
         boolean retryable() {
             return status >= 500 || status == 429;
         }
+
+        boolean resultRejected() {
+            return status == 403 || status == 409 || status == 422;
+        }
     }
 }

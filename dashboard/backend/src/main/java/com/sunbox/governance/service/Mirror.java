@@ -34,6 +34,16 @@ public class Mirror {
         return mirror;
     }
 
+    public void requirePublishedChange(String repositoryId, String base, String sha, String executionId) {
+        Path mirror = commit(repositoryId, sha);
+        String ref = "refs/titan/bug-fixes/" + executionId;
+        if (!sha.equals(git(mirror, "rev-parse", "--verify", ref).strip())
+                || !("%s %s".formatted(sha, base)).equals(git(mirror, "rev-list", "--parents", "-n", "1", sha).strip())
+                || git(mirror, "diff-tree", "--no-commit-id", "--name-only", "-r", base, sha).isBlank()) {
+            throw new RuleViolation(422, "invalid_fix_commit", "需要当前执行发布的独立修复提交", "commit_sha");
+        }
+    }
+
     public void requireFile(Path mirror, String sha, String relativePath, String field) {
         String entry = git(mirror, "ls-tree", "-z", "--full-tree", sha, "--", relativePath);
         int separator = entry.indexOf('\t');

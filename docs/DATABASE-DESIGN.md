@@ -43,4 +43,6 @@
 
 Bug 绑定 Feature 和原测试 Agent。IssueIteration 按 Bug 及轮次编号保留修复与复测任务、执行、提交、结论和打回原因。BugEvidence 保存每项复现、Git 提交、开发测试及复测记录。交接确认、任务版本、Bug 状态和审计事件由对应业务事务更新。测试数据和模型验收证据从独立环境生成。
 
+节点发起业务动作复用现有列。建单证据填入 `bug_evidence.execution_id`。`collaboration_audit_event` 保存动作关联的 `node_id`、`agent_id`、`session_id` 和 `execution_id`。租约结束、证据和状态更新与 `node_request_idempotency` 的响应记录同事务提交。
+
 迁移顺序为 `schema.sql`、`runtime-node.sql`、`runtime-dispatch.sql`、`init-data.sql`。服务依赖迁移容器成功退出后再启动。

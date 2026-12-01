@@ -23,13 +23,15 @@ public class TaskLeaseService {
     private final Writes writes;
     private final CollaborationService collaboration;
     private final NodeDispatchService dispatches;
+    private final BugService bugs;
 
     public TaskLeaseService(Store store, Writes writes, CollaborationService collaboration,
-            NodeDispatchService dispatches) {
+            NodeDispatchService dispatches, BugService bugs) {
         this.store = store;
         this.writes = writes;
         this.collaboration = collaboration;
         this.dispatches = dispatches;
+        this.bugs = bugs;
     }
 
     @Transactional
@@ -168,6 +170,14 @@ public class TaskLeaseService {
     public Map<String, Object> finish(String auth, String key, String nodeId, String taskId, String leaseId, Finish body) {
         return run(auth, key, nodeId, "finish:" + leaseId, body, node -> {
             var lease = activeLease(node, taskId, leaseId, body.version(), true);
+            Map<String, Object> iteration = null;
+            Map<String, Object> task = null;
+            String baseCommit = null;
+            if (body.bugResult() != null) {
+                iteration = bugs.lockAgentIteration(taskId);
+                task = task(node, taskId);
+                baseCommit = verifyBugResult(node, lease, task, body);
+            }
             var execution = store.one("""
                     UPDATE agent_execution SET status = ?, commit_sha = ?, error = ?, finished_at = now()
                     WHERE execution_id = ? AND status = 'running' RETURNING *
@@ -199,8 +209,54 @@ public class TaskLeaseService {
                     WHERE lease_id = ? RETURNING *
                     """, leaseId);
             audit(lease, "node.execution_finished", Map.of("status", body.status()));
+            if (body.bugResult() != null) {
+                finished.put("bug_id", bugs.applyAgentResult(text(node, "member_id"), task, execution, iteration,
+                        body.bugResult(), baseCommit));
+            }
             return finished;
         });
+    }
+
+    private String verifyBugResult(Map<String, Object> node, Map<String, Object> lease, Map<String, Object> task,
+            Finish body) {
+        String action = body.bugResult().action();
+        if (action.isEmpty() || !"succeeded".equals(body.status()) || body.commitSha() == null || body.reason() != null) {
+            throw new RuleViolation(422, "invalid_bug_result", "成功执行须提交单一 Bug 动作和 Git 提交");
+        }
+        String revision = text(lease, "spec_revision_id");
+        verifyBaseline(task, revision);
+        if (revision != null && (!revision.equals(task.get("current_spec_revision_id"))
+                || !revision.equals(task.get("spec_revision_id")) || !"approved".equals(task.get("revision_status")))) {
+            throw conflict("stale_spec_revision", "Bug 动作必须使用当前批准的规范");
+        }
+        var authorized = store.one("""
+                SELECT w.base_commit, w.branch_name
+                FROM agent_execution e JOIN agent_session s ON s.session_id = e.session_id
+                JOIN worktree w ON w.worktree_id = ? AND w.task_id = e.task_id
+                    AND w.agent_id = e.agent_id AND w.node_id = e.node_id
+                JOIN agent a ON a.agent_id = e.agent_id
+                JOIN node_task_dispatch d ON d.task_id = e.task_id AND d.node_id = e.node_id
+                JOIN agent_execution original ON original.execution_id = d.execution_id AND original.session_id = s.session_id
+                WHERE e.execution_id = ? AND e.agent_id = ? AND a.member_id = ?
+                    AND a.project_id = ? AND a.role = ? AND a.status <> 'disabled'
+                    AND e.runtime_provider_id = 'opencode' AND s.external_session_id IS NOT NULL
+                    AND d.acknowledged_at IS NOT NULL AND d.task_version = ?
+                    AND d.base_commit = w.base_commit AND d.spec_revision_id IS NOT DISTINCT FROM ?
+                    AND (a.node_id = e.node_id OR EXISTS (SELECT 1 FROM agent_node_authorization n
+                        WHERE n.agent_id = e.agent_id AND n.node_id = e.node_id))
+                """, lease.get("worktree_id"), lease.get("execution_id"), task.get("assigned_agent_id"),
+                node.get("member_id"), node.get("project_id"), "fix".equals(action) ? "developer" : "tester",
+                task.get("version"), revision);
+        if (authorized == null) {
+            throw new RuleViolation(403, "bug_action_not_allowed", "需要已有派发及绑定会话的有效 Agent 执行");
+        }
+        String base = text(authorized, "base_commit");
+        boolean detached = "HEAD".equals(authorized.get("branch_name"));
+        if ("fix".equals(action) ? detached || base.equals(body.commitSha())
+                : !detached || !base.equals(body.commitSha())) {
+            throw new RuleViolation(422, "invalid_bug_worktree", "Bug 动作的提交或 Worktree 与派发基准不符");
+        }
+        return base;
     }
 
     @Transactional

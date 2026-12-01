@@ -121,3 +121,30 @@
 创建示例为 `{"title":"折扣金额错误","reproduction_steps":"创建 100 元订单","tested_commit_sha":"67848d3c424888d0c16a0282954a1fcccf84e234","tester_agent_id":"agent-tester","evidence":["折扣用例执行记录"]}`。响应包含 `bug_id`、`feature_id`、`current_iteration`、`version`、`status` 和角色 ID。未找到可用开发 Agent 时状态为 `OPEN`，分配成功时为 `ASSIGNED`。
 
 当前轮次不接受该操作时返回 409 `invalid_iteration_state`。缺少与已接收任务和 Worktree 关联的成功执行时返回 409 `execution_evidence_required`。复测提交与修复版本不同返回 422 `retest_commit_mismatch`。未经原测试身份验证的关闭请求返回 403 或 409。
+
+### 节点提交 Bug 动作
+
+目标设备在结束租约时，可随 `status=succeeded` 和完整的 `commit_sha` 提交 `bug_result`。三种动作只填其中一个。每种动作中的字段均必填，文本去除首尾空白后必须非空。标题最长 240 字符，其他文本字段最长 4,000 字符。
+
+| 对象 | 字段 | 执行条件 |
+| --- | --- | --- |
+| `report` | `title`、`reproduction_steps`、`expected_result`、`actual_result`、`evidence` 均为字符串 | 已派发的测试 Agent 在分离头 Worktree 执行。预期值与实际值须不同 |
+| `fix` | `root_cause`、`fix_summary`、`developer_test_result` 均为字符串 | 当前轮开发 Agent 在任务分支执行。本次执行的证据引用须指向派发基准上的一个真实变更提交 |
+| `retest` | `actual_result` 为字符串，`close_requested` 为布尔值 | 原测试 Agent 在当前修复提交的分离头 Worktree 执行。平台比较观察值和原 Bug 预期。两者一致且请求关闭时记录复测证据后关闭，否则按复测结论进入等待关闭或重派 |
+
+以下是复测结束的请求示例。
+
+```json
+{"version":1,"status":"succeeded","commit_sha":"67848d3c424888d0c16a0282954a1fcccf84e234","bug_result":{"retest":{"actual_result":"90","close_requested":true}}}
+```
+
+HTTP 200 返回结束后的原租约字段以及 `bug_id`。执行状态、业务变更和幂等响应在同一个事务内提交。同一节点、租约和幂等键可重试相同请求。身份、修订、提交和轮次由中心根据租约和派发匹配。证据和审计分别保存发起执行 ID 与节点、会话和 Agent 关联。
+
+| HTTP 状态 | 错误码 | 处理方式 |
+| --- | --- | --- |
+| 403 | `bug_action_not_allowed` | 核对已确认派发、当前分配的 Agent 和原 OpenCode 会话 |
+| 409 | `stale_spec_revision`、`approved_baseline_required` 或 `invalid_iteration_state` | 根据当前批准修订和 Bug 轮次重新准备执行 |
+| 409 | `idempotency_conflict` | 使用原负载重试或核对当前操作状态 |
+| 422 | `invalid_bug_result`、`invalid_bug_worktree`、`invalid_fix_commit` 或 `wrong_fix_base` | 核对结果字段、Git Worktree、修复基准和已发布的提交引用 |
+
+模型输出无法解析时，节点提交 `status=failed`、`reason=invalid_bug_result`。中心拒绝业务结果时，节点使用 `bug_result_rejected` 结束该执行。两种情况均按既有执行重试流程处理。

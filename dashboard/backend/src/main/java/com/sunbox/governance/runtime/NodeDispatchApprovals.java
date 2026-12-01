@@ -55,13 +55,25 @@ final class NodeDispatchApprovals {
         if (worktree.isBlank() || !Path.of(worktree).isAbsolute() || branch.isBlank()) {
             throw new IllegalArgumentException("节点授权工作区和分支无效");
         }
+        String bugAction = approval.path("bug_action").asText("");
+        String taskType = dispatch.path("task_type").asText();
+        if (!bugAction.isEmpty() && !switch (bugAction) {
+            case "report", "retest" -> "testing".equals(taskType) && "HEAD".equals(branch);
+            case "fix" -> "bug_fix".equals(taskType) && !"HEAD".equals(branch);
+            default -> false;
+        }) {
+            throw new IllegalArgumentException("Bug 动作与派发任务或 Worktree 分支不匹配");
+        }
         var task = json.createObjectNode().put("task_id", taskId)
-                .put("task_type", dispatch.path("task_type").asText())
+                .put("task_type", taskType)
                 .put("execution_id", dispatch.path("execution_id").asText())
                 .put("task_version", dispatch.path("task_version").asInt())
                 .put("base_commit", commit)
                 .put("worktree_path", worktree).put("branch_name", branch)
                 .put("prompt_file", promptFile.toString()).put("provider", provider).put("model", model);
+        if (!bugAction.isEmpty()) {
+            task.put("bug_action", bugAction);
+        }
         var revision = dispatch.get("spec_revision_id");
         if (revision != null && !revision.isNull()) {
             task.set("spec_revision_id", revision);

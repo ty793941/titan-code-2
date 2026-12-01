@@ -37,7 +37,37 @@ public class NodeExecutionController {
     public record Finish(@NotNull @Positive Integer version,
             @NotBlank @Pattern(regexp = "succeeded|failed|interrupted") String status,
             @Pattern(regexp = SHA) String commitSha,
-            @Pattern(regexp = "runtime_timeout|runtime_error|interrupted") String reason) {}
+            @Pattern(regexp = "runtime_timeout|runtime_error|interrupted|invalid_bug_result|bug_result_rejected") String reason,
+            @Valid BugResult bugResult) {}
+
+    public record BugResult(@Valid BugReport report, @Valid BugFix fix, @Valid BugRetest retest) {
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public String action() {
+            if (report != null && fix == null && retest == null) {
+                return "report";
+            }
+            if (fix != null && report == null && retest == null) {
+                return "fix";
+            }
+            if (retest != null && report == null && fix == null) {
+                return "retest";
+            }
+            return "";
+        }
+    }
+
+    public record BugReport(@NotBlank @Size(max = 240) String title,
+            @NotBlank @Size(max = 4000) String reproductionSteps,
+            @NotBlank @Size(max = 4000) String expectedResult,
+            @NotBlank @Size(max = 4000) String actualResult,
+            @NotBlank @Size(max = 4000) String evidence) {}
+
+    public record BugFix(@NotBlank @Size(max = 4000) String rootCause,
+            @NotBlank @Size(max = 4000) String fixSummary,
+            @NotBlank @Size(max = 4000) String developerTestResult) {}
+
+    public record BugRetest(@NotBlank @Size(max = 4000) String actualResult,
+            @NotNull Boolean closeRequested) {}
 
     public record Gap(@NotNull @Positive Long firstSequence, @NotNull @Positive Long lastSequence) {}
 

@@ -21,7 +21,10 @@
 | `NODE_WORKTREE_ROOT` | 已授权 Worktree 的父目录 |
 | `NODE_MODEL_PROVIDER`、`NODE_MODEL_ID` | 节点授权的模型服务和型号 |
 | `NODE_MAX_CONCURRENT_TASKS` | 默认 `1`，设为 `2` 可在同一节点同时执行两个独立派发 |
+| `NODE_BUG_EVIDENCE_REPOSITORY` | 启用自动修复提交时必填，填写节点可写、中心容器以只读方式挂载的同一裸仓库绝对路径 |
 
 授权目录包含 `<task_id>.json` 和 `<task_id>.txt`。在 JSON 中登记 `base_commit`、`worktree_path`、`branch_name` 和派发指定的 `spec_revision_id`。TXT 保存成员审阅的普通开发或验证任务说明。执行使用已存在的独立 Git Worktree。绑定固定提交的只读验证工作区在 `branch_name` 中填写 `HEAD`。
+
+需要 Agent 提交业务结果时，在批准文件中设置 `bug_action`。初次复现使用 `report`，修复使用 `fix`，复测使用 `retest`。建单与复测均使用干净的分离头 Worktree。修复使用干净的任务分支，节点按当前执行编号发布到 `refs/titan/bug-fixes/{executionId}`。后续修复从上轮提交开始。提示词需明确复现步骤和预期值，复测提示词需要求 Agent 返回实际观察值与是否申请关闭。模型需支持工具调用与严格 JSON 结果。交接接收、派发发布和本地授权沿用现有流程。 [业务结果接口](../../docs/API-DESIGN.md#节点提交-bug-动作)
 
 轮询只处理实施、普通 Bug 修复和验证任务。派发仅传业务标识、版本和 Git 基准，工作区路径、内容和模型由节点配置提供。实施和修复会话可在工作区内读取、检索及编辑。测试会话只允许读取和检索。派发会话的 Shell、外部目录及其他工具默认禁用。节点恢复时还会核对会话权限。升级前创建的带编辑权限的测试会话需要重新派发到新的会话。同一节点的并行任务须使用不同的任务 ID、独立且互不包含的 Worktree，以及各自的分支和 OpenCode 会话。两个分离头 Worktree 可以分别验证各自指定的固定提交。轮询模式与手工 `NODE_TASK_FILE` 模式互斥。
