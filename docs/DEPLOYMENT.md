@@ -100,3 +100,11 @@ bash scripts/stage3-db.sh upgrade titan-stage3-delivery dashboard/deployment/.en
 CI 运行器在独立检出的候选上运行测试，将仓库 ID、候选完整哈希、运行 ID、总数及失败数逐行编码。消息首行为 `titan-ci-v1`，各行以 LF 结尾，编码为 UTF-8。仓库配置 `repository.ci_public_key` 使用 Base64 的 Ed25519 X.509 公钥 DER。信任的运行器保存私钥，对结果签名，业务调用使用 `/ci-report` 接口。测试运行器需要支持 Ed25519 的 OpenSSL。
 
 轮换节点设备凭证后，将新凭证注入该节点的 `NODE_DEVICE_TOKEN` 并重启节点。运营页从实际 OpenCode 返回的结构化 Token 用量生成统计，费用只汇总具有定价估算的运行。
+
+生命周期回归包含在 `tests/stage3_operations_integration.py`。脚本会创建隔离项目，验证节点排空与启用、任务取消、会话暂停与关闭、跨项目拒绝、审计只读和通知已读。
+
+```sh
+STAGE3_TEST_API_URL=http://127.0.0.1:18580 \
+STAGE3_TEST_DB_CONTAINER=titan-stage3-delivery-db-1 \
+python3 tests/stage3_operations_integration.py
+```

@@ -188,3 +188,7 @@ HTTP 200 返回结束后的原租约字段以及 `bug_id`。执行状态、业�
 | `POST /api/projects/{projectId}/teams[/{teamId}]` | 项目负责人或管理员。创建必填 `name`，更新另传 `version` 和项目内的 `member_ids` | 创建 201，更新 200。名称最长 120 字符，最多登记 100 名成员 |
 | `GET /api/nodes/{nodeId}/credential` | 所属成员或项目负责人、管理员 | 返回 `node_id`、独立凭证 `version`、`active`、`status` |
 | `POST /api/nodes/{nodeId}/credential/{rotate,revoke}` | 同上。提交独立凭证 `version`，轮换另传 `device_token` | 原凭证立即失效，返回公开状态和新版本。旧版本或复用旧凭证返回 409 |
+
+| `POST /api/projects/{projectId}/nodes/{nodeId}/lifecycle` | 项目负责人、管理员或节点所属成员提交 `version`、`action=drain|enable|disable` | 排空停止新的领取，启用恢复为离线等待心跳，停用拒绝活动执行并关闭设备访问。版本冲突返回 409 |
+| `POST /api/agents/{agentId}/sessions/{sessionId}/lifecycle` | Agent 所属成员提交 `version`、`action=pause|close` | 无活动执行时更新会话状态并写审计。活动执行存在时返回 409 |
+| `POST /api/tasks/{taskId}/cancel` | Feature 负责人提交 `version`、`reason` | 取消排队执行、活动租约和当前交接，任务进入 `cancelled` 并记录任务审计 |
