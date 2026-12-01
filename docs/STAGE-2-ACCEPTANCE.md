@@ -11,9 +11,11 @@
 | Compose 前端配置 | 通过 | 叠加中心服务和前端 Compose 文件执行 `config --quiet` |
 | 管理台浏览器验证 | 通过 | 实测工作台、创建与接收 Feature、登记任务、跨项目拒绝、两轮 Bug 详情与时间线，以及交接、会话、执行、节点、重试视图。 |
 | 双成员、双节点并行 | 通过 | 在同一台测试主机启动两个 Java 节点，分属两名成员，执行不同 Feature。另用一个节点运行两个 Agent。两组均核对到同时有效的两个租约、不同 Worktree 路径、分支与 OpenCode 会话，并收齐成功事件。真实推理由 llama.cpp CPU 提供。 |
-| 两轮 Bug 修复与复测 | 部分通过 | `tests/stage2_collaboration_integration.py` 使用真实 Git 和设备 HTTP API 验证两轮折扣修复、重派和关闭。回归脚本生成提交及复测结论。真模型复测时，Qwen2.5 0.5B 对应失败的 95 元结果误报通过，独立断言终止流程。真实 Agent 完整闭环待验 |
+| 两轮 Bug 修复与复测 | 部分通过 | 接口模式和真实模型参与模式均通过。真实模型在四个独立 Worktree 的 OpenCode 会话中给出两轮折扣金额 95、90 元及复测差值 5、0 元。独立断言校验数值，脚本执行写入、Git 提交、设备接口调用和 Bug 关闭。模型自行创建 Bug、修改和提交仍待验。 |
 | 恢复、超时和重试 | 通过 | 真实模型执行期间重启 Java 节点，原任务和原 OpenCode 会话继续完成，模型请求各仅一次。另在中心 HTTP 停止期间观察到两条结束事件进入节点队列，中心恢复后补传。交接阻断、超时及失败退避重试通过接口回归。 |
 | 合并后的干净环境 Compose 验收 | 通过 | 新项目 `titan-stage2-verify` 使用新 PostgreSQL 卷完成构建、迁移、重复迁移、API 和前端健康检查 |
 | 真实 OpenCode 模型完整回复 | 通过 | OpenCode 1.19.6 连接 llama.cpp 上的 Qwen2.5 0.5B，精确返回固定标记并送达会话空闲事件。独立会话通过中断并保留历史。详见 [技术验证记录](../specs/001-opencode-poc/research.md)。 |
 
 复跑一致性测试使用启动方法中的隔离 Compose 环境及真实 Git 镜像。用例会生成独立测试身份、Feature 与修订。 [部署和复验](DEPLOYMENT.md) · [测试计划](TEST-PLAN.md)
+
+真实模型参与模式的原始会话依次为 `ses_dd08f08b5ffez3OUJKLRhHecve`、`ses_dd08ef392ffevax1i8ZjnZ34wB`、`ses_dd08ee744ffefzzu0Cjuwz7U02`、`ses_dd08ed7d8ffeMPU55kj1twjF4W`。直接请 Qwen2.5 0.5B 判断通过或失败时，模型曾误报通过。可复跑用例校验计算差值后再交由平台处理复测结果。

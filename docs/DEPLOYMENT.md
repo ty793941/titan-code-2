@@ -31,3 +31,17 @@ docker compose -p agent-governance \
 ## 一致性回归
 
 使用默认隔离测试部署及 `dashboard/deployment/.env.local` 时，在仓库根目录执行 `python3 tests/spec_consistency_integration.py`。使用其他临时环境时可设置 `STAGE2_TEST_DB_CONTAINER`、`STAGE2_TEST_API_URL`、`STAGE2_TEST_MIRRORS`。后者必须指向测试中心服务实际读取的仓库镜像目录。
+
+## 两轮 Bug 回归
+
+在开发或隔离测试数据库旁运行回归。第一条使用设备 HTTP 接口。第二条还启动 OpenCode 1.19.6，连接本机 OpenAI 兼容的模型服务。实测模型为 Qwen2.5 0.5B。
+
+```sh
+STAGE2_RUNTIME_HTTP=1 python3 tests/stage2_collaboration_integration.py
+
+STAGE2_RUNTIME_HTTP=1 \
+STAGE2_OPENCODE_BIN=/path/to/opencode \
+STAGE2_MODEL_PORT=11443 \
+STAGE2_MODEL_ID=titan-qwen \
+python3 tests/stage2_collaboration_integration.py
+```

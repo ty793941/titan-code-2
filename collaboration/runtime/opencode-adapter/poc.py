@@ -81,9 +81,7 @@ def assistant_evidence(messages, prompt_id):
     return None
 
 
-def setup_workspace(path, ollama_port=None, model=None):
-    path.mkdir()
-    subprocess.run(["git", "init", "-q", str(path)], check=True)
+def workspace_config(ollama_port=None, model=None):
     config = {"permission": {"*": "deny"}, "autoupdate": False, "share": "disabled"}
     if ollama_port:
         model_id = model.split("/", 1)[1]
@@ -103,7 +101,13 @@ def setup_workspace(path, ollama_port=None, model=None):
         config["agent"] = {
             "build": {"prompt": "Follow the user instruction exactly. Output the requested text only."},
         }
-    (path / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
+    return config
+
+
+def setup_workspace(path, ollama_port=None, model=None):
+    path.mkdir()
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    (path / "opencode.json").write_text(json.dumps(workspace_config(ollama_port, model)), encoding="utf-8")
 
 
 @contextmanager

@@ -1,9 +1,12 @@
 """用真实 PostgreSQL、HTTP 与 Git Worktree 验证阶段 2 中心协作。"""
 import hashlib
+import importlib.util
 import json
 import os
 import secrets
+import socket
 import sys
+from time import monotonic
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
@@ -37,7 +40,68 @@ def git_commit(directory, message):
     return git(directory, "rev-parse", "HEAD")
 
 
+def local_model():
+    binary = os.getenv("STAGE2_OPENCODE_BIN")
+    if not binary:
+        return None
+    if os.getenv("STAGE2_RUNTIME_HTTP") != "1":
+        raise ValueError("真实模型回归需要 STAGE2_RUNTIME_HTTP=1")
+    port = int(os.environ["STAGE2_MODEL_PORT"])
+    name = os.environ["STAGE2_MODEL_ID"]
+    if not 1 <= port <= 65535 or not name or "/" in name:
+        raise ValueError("模型端口或模型 ID 格式无效")
+    source = fixture.ROOT / "collaboration/runtime/opencode-adapter/poc.py"
+    spec = importlib.util.spec_from_file_location("opencode_poc", source)
+    poc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(poc)
+    model = f"ollama/{name}"
+
+    def infer(checkout, prompt):
+        with TemporaryDirectory(prefix="stage2-model-") as directory, socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            engine_port = listener.getsockname()[1]
+            listener.close()
+            root = Path(directory).resolve()
+            config_dir = root / "config/opencode"
+            config_dir.mkdir(parents=True)
+            config = poc.workspace_config(port, model)
+            config["provider"]["ollama"]["models"][name]["limit"]["output"] = 40
+            (config_dir / "opencode.json").write_text(json.dumps(config), encoding="utf-8")
+            password = secrets.token_urlsafe(32)
+            client = poc.Client(engine_port, checkout, password)
+            with poc.server(Path(binary).resolve(), root, checkout, engine_port, password) as process:
+                poc.wait_for_health(client, process)
+                session = client.get_json("/session", {"title": "两轮业务折扣验收"})
+                assert Path(session["directory"]).resolve() == checkout.resolve()
+                session_id = session["id"]
+                message_id = "msg_" + secrets.token_hex(16)
+                route = f"/session/{session_id}"
+                payload = {"messageID": message_id, "model": {"providerID": "ollama", "modelID": name},
+                           "parts": [{"type": "text", "text": prompt}]}
+                deadline = monotonic() + 40
+                with client.open("/event", timeout=10) as stream:
+                    client.get_json(route + "/prompt_async", payload)
+                    for _, event in poc.event_frames(stream):
+                        if event["type"] == "session.idle" and event["properties"].get("sessionID") == session_id:
+                            break
+                        assert monotonic() < deadline, "等待 OpenCode 会话完成超时"
+                    else:
+                        raise AssertionError("OpenCode 中断事件订阅")
+                messages = client.get_json(route + "/message")
+                replies = [m for m in messages if m["info"].get("parentID") == message_id
+                           and m["info"]["role"] == "assistant"]
+                assert replies and replies[-1]["info"].get("finish") == "stop", "模型未正常结束"
+                answer = "".join(part.get("text", "") for part in replies[-1]["parts"]
+                                 if part["type"] == "text").strip()
+                assert answer.isascii() and answer.isdecimal() and len(answer) <= 3, repr(answer)
+                print(f"OpenCode {session_id} 返回 {answer}", flush=True)
+                return session_id, int(answer)
+
+    return infer
+
+
 def run():
+    infer = local_model()
     run_id = secrets.token_hex(8)
     project_id = "collaboration-" + run_id
     repository_id = "collaboration-repo-" + run_id
@@ -131,9 +195,10 @@ def run():
         def detail():
             return expect(get(f"/api{bug_path}", tokens["tester"]), 200)
 
-        def execute_task(role, task_id, handoff_id, checkout, branch, base_commit, result, label):
+        def execute_task(role, task_id, handoff_id, checkout, branch, base_commit, result, label, external_session_id=None):
             session = write(f"/agents/{agents[role]}/sessions", {
-                "task_id": task_id, "external_session_id": f"session-{label}", "recovery_summary": "真实 Worktree",
+                "task_id": task_id, "external_session_id": external_session_id or f"session-{label}",
+                "recovery_summary": "真实 Worktree",
             }, role, f"session-{label}", 201)
             session_id = session["session_id"]
             execution_path = f"/agents/{agents[role]}/sessions/{session_id}/executions"
@@ -204,12 +269,20 @@ def run():
             fix_branch = f"task/fix-{round_no}"
             fix_dir = work / f"fix-{round_no}"
             git(work, "worktree", "add", "-q", "-b", fix_branch, str(fix_dir), previous)
-            (fix_dir / "discount.txt").write_text("95\n" if round_no == 1 else "90\n", encoding="utf-8")
+            fix_session = None
+            discount = 5 if round_no == 1 else 10
+            amount = 100 - discount
+            if infer:
+                fix_session, proposed = infer(
+                    fix_dir, f"Solve the subtraction 100 - {discount}. Reply with the number only.")
+                assert proposed == amount, f"修复金额错误，模型返回 {proposed}"
+                amount = proposed
+            (fix_dir / "discount.txt").write_text(f"{amount}\n", encoding="utf-8")
             sha = git_commit(fix_dir, f"修复折扣 {round_no}")
             git(work, "push", "-q", str(mirror), f"HEAD:refs/heads/base-{round_no}",
                 f"{fix_branch}:refs/heads/{fix_branch}")
             fix = execute_task("developer", iteration["fix_task_id"], iteration["fix_handoff_id"],
-                               fix_dir, fix_branch, previous, sha, f"fix{round_no}")
+                               fix_dir, fix_branch, previous, sha, f"fix{round_no}", fix_session)
             fix_path = f"{bug_path}/iterations/{iteration_id}/submit-fix"
             fix_body = {"version": detail()["version"], "execution_id": fix, "commit_sha": sha,
                         "root_cause": "折扣金额未更新", "fix_summary": "调整折扣计算", "developer_test_result": "计算用例通过"}
@@ -219,13 +292,20 @@ def run():
             iteration = detail()["iterations"][-1]
             test_dir = work / f"test-{round_no}"
             git(work, "worktree", "add", "-q", "--detach", str(test_dir), sha)
-            assert (test_dir / "discount.txt").read_text(encoding="utf-8").strip() == ("95" if round_no == 1 else "90")
+            actual = int((test_dir / "discount.txt").read_text(encoding="utf-8").strip())
+            assert actual == amount
+            retest_session = None
+            distance = actual - 90
+            if infer:
+                retest_session, reported = infer(test_dir, f"Calculate {actual} minus 90. Output only the number.")
+                assert reported == distance, f"复测差值错误，模型返回 {reported}"
+                distance = reported
             retest = execute_task("tester", iteration["retest_task_id"], iteration["retest_handoff_id"],
-                                  test_dir, "HEAD", sha, sha, f"retest{round_no}")
+                                  test_dir, "HEAD", sha, sha, f"retest{round_no}", retest_session)
             retest_path = f"{bug_path}/iterations/{iteration_id}/submit-retest"
             retest_body = {"version": detail()["version"], "execution_id": retest, "commit_sha": sha,
-                           "passed": round_no == 2, "retest_result": "重新计算折扣",
-                           "rejection_reason": "金额仍为 95 元" if round_no == 1 else None}
+                           "passed": distance == 0, "retest_result": f"重新计算折扣，差值 {distance} 元",
+                           "rejection_reason": f"金额仍为 {actual} 元" if distance else None}
             write(retest_path, retest_body, "developer", f"false-tester-{round_no}", 403)
             write(retest_path, dict(retest_body, commit_sha=base), "tester", f"wrong-commit-{round_no}", 422)
             result = write(retest_path, retest_body, "tester", f"retest-result-{round_no}")
